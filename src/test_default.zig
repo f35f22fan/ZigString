@@ -24,10 +24,10 @@ const TestCtring = true;
 test "Creation" {
     if (!TestCtring)
         return error.SkipZigTest;
-
+    
     {
         const ascii = "abc";
-        var s = try Ctring.Ascii(ascii);
+        const s = try Ctring.Ascii(ascii);
         defer s.deinit();
         try expect(s.eqAscii(ascii, .{.end=ascii.len}));
     }
@@ -57,8 +57,6 @@ test "Append Test" {
     if (!TestString)
         return error.SkipZigTest;
     
-    // String.Init(alloc);
-
     const additional = "[Ещё]";
     const correct_cstr = JoseUtf8 ++ additional;
 
@@ -80,8 +78,6 @@ test "Get Grapheme Index" {
     if (!TestString)
         return error.SkipZigTest;
     
-    String.Init(alloc);
-
     const main_str = try String.New(JoseUtf8);
     defer main_str.deinit();
     // std.debug.print("String cp count: {}, gr count={}\n", .{main_str.codepoints.items.len,
@@ -111,8 +107,6 @@ test "Get Grapheme Index" {
 test "Trim Left" {
     if (!TestString)
         return error.SkipZigTest;
-    
-    String.Init(alloc);
 
     const trim_left_str = "  \t Привет!";
     var main_str = try String.New(trim_left_str);
@@ -141,8 +135,6 @@ test "Trim Right" {
     if (!TestString)
         return error.SkipZigTest;
 
-    String.Init(alloc);
-
     const trim_right_str = "Привет! \t  ";
     var main_str = try String.New(trim_right_str);
     defer main_str.deinit();
@@ -170,8 +162,6 @@ test "Substring" {
     if (!TestString) {
         return error.SkipZigTest;
     }
-
-    String.Init(alloc);
 
     const main_str = try String.New("Jos\u{65}\u{301} se fu\u{65}\u{301}");
     defer main_str.deinit();
@@ -207,8 +197,6 @@ test "Equals" {
         return error.SkipZigTest;
     }
 
-    String.Init(alloc);
-
     const c_str = "my file.desktop";
     const filename = try String.New(c_str);
     defer filename.deinit();
@@ -237,7 +225,6 @@ test "FindInsertRemove" {
     if (!TestString) {
         return error.SkipZigTest;
     }
-    String.Init(alloc);
 
     const html_ascii = "<human><name>Jos\u{65}\u{301}</name><age>27</age></human>\u{65}\u{301}";
     const html_str = try String.New(html_ascii);
@@ -321,8 +308,6 @@ test "Split" {
         return error.SkipZigTest;
     }
 
-    String.Init(alloc);
-
     const main_str = try String.New(JoseUtf8);
     defer main_str.deinit();
     var words = try main_str.split(" ", .{ .keep = .No });
@@ -392,8 +377,6 @@ test "To Upper, To Lower" {
         return error.SkipZigTest;
     }
 
-    String.Init(alloc);
-
     const normal = [_][]const u8{ "Hello, World!", "Привет!", "Jos\u{65}\u{301}" };
     const upper = [_][]const u8{ "HELLO, WORLD!", "ПРИВЕТ!", "JOS\u{45}\u{301}" };
     const lower = [_][]const u8{ "hello, world!", "привет!", "jos\u{65}\u{301}" };
@@ -412,8 +395,6 @@ test "Char At" {
     if (!TestString) {
         return error.SkipZigTest;
     }
-
-    String.Init(alloc);
 
     const str = try String.New(JoseUtf8);
     defer str.deinit();
@@ -569,8 +550,6 @@ test "Slice functions" {
         return error.SkipZigTest;
     }
 
-    String.Init(alloc);
-
     const heap = try String.New(JoseUtf8);
     defer heap.deinit();
     {
@@ -712,8 +691,6 @@ test "Printing Colors" {
         return error.SkipZigTest;
     }
 
-    String.Init(alloc);
-
     const s = try String.New("Hello, World!");
     defer s.deinit();
     mtl.debug(@src(), "Colored string (colored):{f}", .{s._(1)});
@@ -732,8 +709,6 @@ test "trimming and splitting slices" {
         return error.SkipZigTest;
     }
 
-    // String.Init(alloc);
-    
     {
         const heap = try String.New("  Hello, World!   ");
         defer heap.deinit();

@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const Str = @import("String.zig");
 const Ctring = @import("Ctring.zig");
 const mtl = @import("mtl.zig");
@@ -32,41 +33,35 @@ const FileEntry = struct {
 
 pub fn getEnv(gpa: Allocator, env: std.process.Environ, folder: Folder) ![]const u8 {
     const var_name = switch (folder) {
-        Folder.Home => "HOME",
+        Folder.Home => if (builtin.target.os.tag == .windows) "USERPROFILE" else "HOME",
         else => return Error.NotFound,
     };
 
-    const value = try env.getAlloc(gpa, var_name);
-    // const value = try std.testing.environ.getAlloc(a, var_name);
-    // mtl.debug(@src(), "Value: {s}", .{value});
-
-    return value;
+    return try env.getAlloc(gpa, var_name);
 }
 
 pub fn getHome2(gpa: Allocator, env: std.process.Environ, subpath: ?Ctring) !Ctring {
     const home = try getEnv(gpa, env, Folder.Home);
     defer gpa.free(home);
+
+    var home_str = try Ctring.New(home);
     if (subpath) |s| {
-        var ret = try Ctring.New(home);
-        // mtl.debug(@src(), "inital ret:{f}", .{ret._(2)});
-        try ret.add(s);
-        // mtl.debug(@src(), "home:{s}, ret:{f}, subpath:{f}", .{home, ret._(2), s._(2)});
-        return ret;
-    } else {
-        return Ctring.New(home);
+        try home_str.add(s);
     }
+
+    return home_str;
 }
 
 pub fn getHome(gpa: Allocator, env: std.process.Environ, subpath: ?Str) !Str {
     const home = try getEnv(gpa, env, Folder.Home);
     defer gpa.free(home);
+
+    var home_str = try Str.New(home);
     if (subpath) |s| {
-        var ret = try Str.NewAscii(home);
-        try ret.add(s);
-        return ret;
-    } else {
-        return Str.New(home);
+        try home_str.add(s);
     }
+
+    return home_str;
 }
 
 pub fn listFiles(gpa: Allocator, folder: ?Folder, subdir: ?Str) !std.ArrayList(FileEntry) {
@@ -145,6 +140,22 @@ pub fn openDirUtf8(io: std.Io, fullpath: []const u8) !std.Io.Dir {
     return dir;
 }
 
+pub fn readAll(a: Allocator, reader: *std.Io.Reader) !ArrayList(u8) {
+    var buf: [4096]u8 = undefined;
+    var arr: ArrayList(u8) = .empty;
+
+    while (true) {
+        const n = try reader.readSliceShort(&buf);
+        if (n == 0) {
+            break;
+        }
+
+        try arr.appendSlice(a, buf[0..n]);
+    }
+
+    return arr;
+}
+
 pub fn readFile(gpa: Allocator, io: std.Io, full_path: Str) !ArrayList(u8) {
     var bytes = try full_path.toUtf8(gpa);
     defer bytes.deinit(gpa);
@@ -160,29 +171,23 @@ pub fn readFile2(gpa: Allocator, io: std.Io, full_path: Ctring) !ArrayList(u8) {
 pub fn readFileUtf8(gpa: Allocator, io: std.Io, full_path: []const u8) !ArrayList(u8) {
     const file = try std.Io.Dir.openFileAbsolute(io, full_path, .{});
     defer file.close(io);
-    // return file.reader().readAllAlloc(alloc, std.math.maxInt(usize));
     var buf_in: [4096]u8 = undefined;
-    var dest_buf: [4096]u8 = undefined;
     var file_reader = file.reader(io, &buf_in);
-    var iface = &file_reader.interface;
-    var arr: ArrayList(u8) = .empty;
-
-    while (true) {
-        const num = try iface.readSliceShort(&dest_buf);
-        if (num == 0) {
-            break;
-        }
-        try arr.appendSlice(gpa, dest_buf[0..num]);
-    }
-
-    return arr;
+    
+    return readAll(gpa, &file_reader.interface);
 }
 
 pub fn toNewFile(io: std.Io, path: []const u8, data: []const u8, truncate: Truncate) !void {
-    const out_file = try std.Io.Dir.openFileAbsolute(io, path, .{.mode = .write_only,});
+    const out_file = try std.Io.Dir.createFileAbsolute(io, path, .{});
     defer out_file.close(io);
 
     try writeAll(io, out_file, data, truncate);
+}
+
+pub fn toNewFile2(a: Allocator, io: std.Io, path: Ctring, data: []const u8, truncate: Truncate) !void {
+    var bytes = try path.toBytes(a, .{});
+    defer bytes.deinit(a);
+    return toNewFile(io, bytes.items, data, truncate);
 }
 
 pub fn writeAll(io: std.Io, out: std.Io.File, data: []const u8, truncate: Truncate) !void {
@@ -198,10 +203,8 @@ pub fn writeAll(io: std.Io, out: std.Io.File, data: []const u8, truncate: Trunca
     while (true) {
         const num = try writer.interface.write(data[at..]);
         if (num == 0) {
-            mtl.debug(@src(), "Reached the end", .{});
             break;
         }
-        mtl.debug(@src(), "Wrote {} bytes", .{num});
         at += num;
     }
 

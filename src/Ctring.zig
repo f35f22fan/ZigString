@@ -867,7 +867,7 @@ const Data = union(enum) {
 };
 
 data: ?*Data = null,
-var ctring_a: Allocator = std.heap.page_allocator;
+var ctring_a: Allocator = std.testing.allocator;//std.heap.page_allocator;
 
 pub fn Init(a: Allocator) void {
     Ctring.ctring_a = a;
@@ -913,7 +913,7 @@ inline fn init() !Ctring {
     return Ctring {.data = data};
 }
 
-pub fn deinit(self: *Ctring) void {
+pub fn deinit(self: Ctring) void {
     if (self.data) |data| {
         switch (data.*) {
             .ascii => |*arr| arr.deinit(ctring_a),
@@ -952,6 +952,12 @@ pub fn add(self: *Ctring, rhs: Ctring) !void {
     }
 }
 
+pub fn Add(self: Ctring, rhs: Ctring) !Ctring {
+    var s = try self.clone(.{});
+    try s.add(rhs);
+    return s;
+}
+
 pub fn addAscii(self: *Ctring, rhs: []const u8) !void {
     const data = try self.dataMut();
     switch (data.*) {
@@ -962,6 +968,12 @@ pub fn addAscii(self: *Ctring, rhs: []const u8) !void {
             try ascii.appendSlice(ctring_a, rhs);
         }
     }
+}
+
+pub fn AddAscii(self: Ctring, rhs: []const u8) !Ctring {
+    var s = try self.clone(.{});
+    try s.addAscii(rhs);
+    return s;
 }
 
 pub fn addChar(self: *Ctring, c: Cp) !void {
@@ -984,6 +996,12 @@ pub fn addUtf8(self: *Ctring, rhs: []const u8) !void {
     var s = try Ctring.New(rhs);
     defer s.deinit();
     return self.add(s);
+}
+
+pub fn AddUtf8(self: Ctring, rhs: []const u8) !Ctring {
+    var s = try self.clone(.{});
+    try s.addUtf8(rhs);
+    return s;
 }
 
 pub fn addView(self: *Ctring, v: View) !void {
@@ -1668,10 +1686,12 @@ pub fn toBytes(self: Ctring, a: Allocator, range: Range) !ArrayList(u8) {
             const end = if (range.end == 0) ascii.items.len else range.end;
             var ret: ArrayList(u8) = .empty;
             try ret.appendSlice(ctring_a, ascii.items[range.start..end]);
+            // mtl.debug(@src(), "here (ascii)", .{});
             return ret;
         },
         .utf8 => |*utf8| {
             const end = if (range.end == 0) utf8.arr.items.len else range.end;
+            // mtl.debug(@src(), "here (utf8)", .{});
             return utf8_to_bytes(a, utf8, range.start, end);
         }
     }
@@ -1774,26 +1794,26 @@ pub fn usedMemory(self: Ctring) usize {
 }
 
 fn utf8_to_bytes(a: Allocator, utf8: *Utf8, start: usize, end: usize) !ArrayList(u8) {
-    var buf: ArrayList(u8) = .empty;
-    errdefer buf.deinit(a);
+    var arr: ArrayList(u8) = .empty;
+    errdefer arr.deinit(a);
     var tmp: [4]u8 = undefined;
     for (utf8.arr.items[start..end]) |cp| {
-        if (cp >= 0) {
+        if (cp > 0) { // don't include ZERO, it yields error.BadPath elsewhere.
             const c: u21 = @intCast(cp);
             const len = try unicode.utf8Encode(c, &tmp);
-            try buf.appendSlice(a, tmp[0..len]);
-        } else {
+            try arr.appendSlice(a, tmp[0..len]);
+        } else if (cp < 0) {
             var dict = try utf8.dictMut();
             const rc = dict.hash.get(cp) orelse return error.Other;
             for (rc.slice) |next_cp| {
                 const c: u21 = @intCast(next_cp);
                 const len = try unicode.utf8Encode(c, &tmp);
-                try buf.appendSlice(a, tmp[0..len]);
+                try arr.appendSlice(a, tmp[0..len]);
             }
         }
     }
 
-    return buf;
+    return arr;
 }
 
 fn cps_to_bytes(cps: ConstCpSlice) !ArrayList(u8) {
@@ -1801,7 +1821,7 @@ fn cps_to_bytes(cps: ConstCpSlice) !ArrayList(u8) {
     errdefer buf.deinit(ctring_a);
     var tmp: [4]u8 = undefined;
     for (cps) |cp| {
-        if (cp >= 0) {
+        if (cp > 0) {
             const c: u21 = @intCast(cp);
             const len = try unicode.utf8Encode(c, &tmp);
             try buf.appendSlice(ctring_a, tmp[0..len]);
@@ -1857,8 +1877,6 @@ test "Equals, Iteration" {
     // const io = std.testing.io;
     // _ = &io;
     const alloc = std.testing.allocator;
-    // Ctring.Init(alloc);
-
     {
         var top = try Ctring.New("🧑‍🌾 橋 5b");
         defer top.deinit();
@@ -1979,8 +1997,6 @@ test "Find" {
     if (false) {
         return error.SkipZigTest;
     }
-    const alloc = std.testing.allocator;
-    Ctring.Init(alloc);
 
     var top = try Ctring.New("🧑‍🌾 .橋 .5b.橋");
     defer top.deinit();
@@ -2085,8 +2101,6 @@ test "Split" {
     if (false) {
         return error.SkipZigTest;
     }
-    const alloc = std.testing.allocator;
-    Ctring.Init(alloc);
 
     var top = try Ctring.New(JoseBytes);
     defer top.deinit();
@@ -2146,9 +2160,6 @@ test "Split" {
 }
 
 test "Replace" {
-    const alloc = std.testing.allocator;
-    Ctring.Init(alloc);
-
     const initial = "🧑‍🌾 .橋 .5b.橋";
     {
         var top = try Ctring.New(initial);

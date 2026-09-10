@@ -1184,22 +1184,11 @@ inline fn getTime() i128 {
 }
 
 pub const Context = struct {
-    a: Allocator = std.heap.page_allocator,
-    // graphemes: Graphemes = undefined,
-    // letter_casing: LetterCasing = undefined,
-    // case_folding: CaseFolding = undefined,
-    // normalize: Normalize = undefined,
-    // gencat: GeneralCategories = undefined,
+    a: Allocator = std.testing.allocator,//std.heap.page_allocator,
 
     pub fn New(alloc: Allocator) Context {
-        // const normalize = Normalize;//try Normalize.init(alloc);
         return Context{
             .a = alloc,
-            // .graphemes = Graphemes,//try Graphemes.init(alloc),
-            // .letter_casing = LetterCasing, //try LetterCasing.init(alloc),
-            // .normalize = normalize,
-            // .case_folding = CaseFolding,//try CaseFolding.initWithNormalize(alloc, normalize),
-            // .gencat = GeneralCategories,//try GeneralCategories.init(alloc),
         };
     }
 };

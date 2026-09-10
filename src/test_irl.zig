@@ -201,12 +201,12 @@ test "Translate En to Ru" {
 
     const alloc = std.testing.allocator;
     const io = std.testing.io;
-
-    Ctring.Init(alloc);
+    const env = std.testing.environ;
 
     var subpath = try Ctring.Ascii("/dev/tloo/raw/");
     defer subpath.deinit();
-    var dirpath = try mio.getHome2(alloc, std.testing.environ, subpath);
+    
+    var dirpath = try mio.getHome2(alloc, env, subpath);
     defer dirpath.deinit();
     // mtl.debug(@src(), "{f}", .{dirpath._(2)});
 
@@ -219,7 +219,7 @@ test "Translate En to Ru" {
     if (false) {
         var name = try Ctring.Ascii("session_46.txt");
         defer name.deinit();
-        return Translate(alloc, dirpath, name);
+        return Translate(alloc, dirpath, name, env);
     }
 
     var file_numbers: ArrayList(isize) = .empty;
@@ -253,20 +253,21 @@ test "Translate En to Ru" {
                 greatest = num;
             }
         } else {
-            try Translate(alloc, dirpath, current_fname);
+            try Translate(alloc, dirpath, current_fname, env);
         }
     }
 
     if (last_filename) |*fname| {
-        try Translate(alloc,io, dirpath, fname.*);
+        try Translate(alloc,io, dirpath, fname.*, env);
         fname.deinit();
     }
 
     std.mem.sort(isize, file_numbers.items, {}, std.sort.asc(isize));
-    try CreateHtmlIndex(alloc, io, file_numbers);
+    try CreateHtmlIndex(alloc, io, file_numbers, env);
 }
 
-fn CreateHtmlIndex(alloc: Allocator, io: std.Io, numbers: ArrayList(isize)) !void {
+fn CreateHtmlIndex(alloc: Allocator, io: std.Io, numbers: ArrayList(isize),
+env: std.process.Environ) !void {
     var html = Ctring.Empty();
     defer html.deinit();
     try html.addUtf8(
@@ -331,7 +332,7 @@ fn CreateHtmlIndex(alloc: Allocator, io: std.Io, numbers: ArrayList(isize)) !voi
     defer relative_path.deinit();
     try relative_path.addAscii("index.html");
 
-    var save_to_path = try mio.getHome2(alloc, std.testing.environ, relative_path);
+    var save_to_path = try mio.getHome2(alloc, env, relative_path);
     defer save_to_path.deinit();
 
     var utf8 = try save_to_path.toBytes(alloc, .{});
@@ -351,11 +352,12 @@ fn GetSessionNumber(filename: *const Ctring) ?Ctring.View {
     return filename.view(start + 1, end);
 }
 
-fn Translate(alloc: Allocator, io: std.Io, dirpath: Ctring, filename: Ctring) !void {
+fn Translate(alloc: Allocator, io: std.Io, dirpath: Ctring, filename: Ctring,
+env: std.process.Environ) !void {
     var txt_fullpath = try dirpath.clone(.{});
     try txt_fullpath.add(filename);
     defer txt_fullpath.deinit();
-    mtl.debug(@src(), "{f}", .{txt_fullpath});
+    mtl.debug(@src(), "{f}", .{txt_fullpath._(1)});
     var contents_u8 = try mio.readFile2(alloc, io, txt_fullpath);
     defer contents_u8.deinit(alloc);
     var contents = try Ctring.New(contents_u8.items[0..]);
@@ -463,7 +465,7 @@ fn Translate(alloc: Allocator, io: std.Io, dirpath: Ctring, filename: Ctring) !v
     defer relative_path.deinit();
     try relative_path.add(html_filename);
 
-    var save_to_path = try mio.getHome2(alloc, std.testing.environ, relative_path);
+    var save_to_path = try mio.getHome2(alloc, env, relative_path);
     defer save_to_path.deinit();
 
     var utf8 = try save_to_path.toBytes(alloc, .{});
