@@ -1,45 +1,83 @@
 const std = @import("std");
 const mtl = @import("mtl.zig");
 const mio = @import("io.zig");
-const String = @import("String.zig").String;
-const Regex = @import("Regex.zig");
-
+const Ctring = @import("Ctring.zig");
+const test_irl = @import("test_irl.zig");
 const ArrayList = std.ArrayList;
-// var out = std.io.getStdOut().writer();
-const Codepoint = String.Codepoint;
-const Index = String.Index;
-const Context = String.Context;
+const Allocator = std.mem.Allocator;
 const E = error{ NotFound, Other };
-const alloc = std.heap.page_allocator; //std.testing.allocator;
+
+const ShapeType = enum(u16) {
+    circle,
+    square,
+    triangle,
+};
 
 const Shape = struct {
     ptr: *anyopaque,
-    fnPtr: *const fn (ptr: *anyopaque) void,
+    st: ShapeType,
+    drawFn: *const fn (ptr: *anyopaque) void,
+    destroyFn: *const fn (ptr: *anyopaque, gpa: Allocator) void,
 
-    fn from(pointer: anytype) Shape {
-        const T = @TypeOf(pointer);
-        // mtl.debug(@src(), "{any}", .{T});
+    fn from(ptr_arg: anytype) Shape {
+        const T = @TypeOf(ptr_arg);
+        // mtl.debug(@src(), "T={}", .{T});
+        const st: ShapeType = switch (T) {
+            *Triangle => .triangle,
+            *Circle => .circle,
+            *Square => .square,
+            else => unreachable,
+        };
+        // mtl.debug(@src(), "{any}, is:{}", .{T, st});
         const gen = struct {
-            pub fn opaqueFn(ptr: *anyopaque) void {
+            pub fn drawFn(ptr: *anyopaque) void {
                 const shape: T = @ptrCast(@alignCast(ptr));
                 shape.draw();
             }
+            pub fn destroyFn(ptr: *anyopaque, gpa: Allocator) void {
+                const shape: T = @ptrCast(@alignCast(ptr));
+                shape.deinit(gpa);
+            }
         };
 
-        return Shape{
-            .ptr = pointer,
-            .fnPtr = gen.opaqueFn,
-            // .constFnPtr = gen.constOpaqueFn,
+        return Shape {
+            .ptr = ptr_arg,
+            .st = st,
+            .drawFn = gen.drawFn,
+            .destroyFn = gen.destroyFn,
         };
     }
 
+    fn as(self: Shape, comptime T: anytype) T {
+        const shape: T = @ptrCast(@alignCast(self.ptr));
+        return shape;
+    }
+
     fn draw(self: Shape) void {
-        self.fnPtr(self.ptr);
+        self.drawFn(self.ptr);
+    }
+
+    fn destroy(self: Shape, gpa: Allocator) void {
+        self.destroyFn(self.ptr, gpa);
+    }
+
+    fn is(self: Shape, st: ShapeType) bool {
+        return self.st == st;
     }
 };
 
 const Circle = struct {
     r: f32 = undefined,
+
+    fn new(gpa: Allocator, r: f32) !*Circle {
+        const p = try gpa.create(Circle);
+        p.* = Circle {.r = r};
+        return p;
+    }
+
+    fn deinit(self: *Circle, gpa: Allocator) void {
+        gpa.destroy(self);
+    }
 
     fn draw(self: *Circle) void {
         mtl.debug(@src(), "Circle::draw() r={d:.4}, area={d:.4}", .{ self.r, self.r * self.r * std.math.pi });
@@ -51,8 +89,36 @@ const Triangle = struct {
     side2: usize = undefined,
     side3: usize = undefined,
 
+    fn new(gpa: Allocator, a: usize, b: usize, c: usize) !*Triangle {
+        const p = try gpa.create(Triangle);
+        p.* = Triangle {.side1 = a, .side2 = b, .side3 = c};
+        return p;
+    }
+
+    fn deinit(self: *Triangle, gpa: Allocator) void {
+        gpa.destroy(self);
+    }
+
     fn draw(self: *Triangle) void {
         mtl.debug(@src(), "Triangle::draw() {}, {}, {}", .{ self.side1, self.side2, self.side3 });
+    }
+};
+
+const Square = struct {
+    side: usize = undefined,
+
+    fn new(gpa: Allocator, a: usize) !*Square {
+        const p = try gpa.create(Square);
+        p.* = Square {.side = a};
+        return p;
+    }
+
+    fn deinit(self: *Square, gpa: Allocator) void {
+        gpa.destroy(self);
+    }
+
+    fn draw(self: *Square) void {
+        mtl.debug(@src(), "Square::draw() {}", .{self.side});
     }
 };
 
@@ -61,83 +127,47 @@ fn getString() struct { i64, []const u8 } {
 }
 
 pub fn main(init: std.process.Init) !u8 {
-    const io = init.io;
-    _ = &io;
-
-    const s = try String.New("Hello, World!");
-    defer s.deinit();
-    mtl.debug(@src(), "{f}", .{s._(1)});
-
-    if (true) {
-        return 0;
-    }
-
-    const values = .{
-        @as(u32, 1234),
-        @as(f64, 12.34),
-        true,
-        "hi",
-    } ++ .{false} ** 2;
-
-    inline for (values, 0..) |v, i| {
-        mtl.debug(@src(), "{} => {any}", .{ i, v });
-    }
-
-    const len, const str = getString();
-    mtl.debug(@src(), "len={}, str={s}", .{ len, str });
-
-    var all: ArrayList(Shape) = .empty;
-    defer all.deinit(alloc);
-
-    var triangle = Triangle{ .side1 = 3, .side2 = 4, .side3 = 7 };
-    try all.append(alloc, Shape.from(&triangle));
-
-    var circle = Circle{ .r = 5 };
-    try all.append(alloc, Shape.from(&circle));
-
-    for (all.items) |item| {
-        item.draw();
-
-        // const T = @TypeOf(item.ptr);
-        // mtl.debug(@src(), "{any}", .{T});
-    }
+    try test_irl.RunApp(init.gpa, init.io, init.minimal.environ);
 
     return 0;
 }
 
-pub fn getData() [2]u32 {
-    return .{ 15, 32 };
+test "My Test" {
+    // const gpa = std.testing.allocator;//std.heap.page_allocator;
+    // try bothCases(std.testing.allocator, std.testing.io);
 }
 
-pub fn parseU64(buf: []const u8, radix: u8) !u64 {
-    var x: u64 = 0;
+fn bothCases(gpa: Allocator, io: std.Io) !void {
+    Ctring.Init(gpa);
+    _ = &io;
+    // const len, const str = getString();
+    // mtl.debug(@src(), "len={}, str={s}", .{ len, str });
 
-    for (buf) |c| {
-        const digit = charToDigit(c);
-        mtl.debug(@src(), "{}", .{digit});
-        if (digit >= radix) {
-            return error.InvalidChar;
+    var all: ArrayList(Shape) = .empty;
+    defer {
+        for (all.items) |item| {
+            item.destroy(gpa);
         }
-
-        // x *= radix
-        var ov = @mulWithOverflow(x, radix);
-        if (ov[1] != 0) return error.OverFlow;
-
-        // x += digit
-        ov = @addWithOverflow(ov[0], digit);
-        if (ov[1] != 0) return error.OverFlow;
-        x = ov[0];
-        mtl.debug(@src(), "x={}, ov[0]={}", .{ x, ov[0] });
+        all.deinit(gpa);
     }
 
-    return x;
+    try all.append(gpa, Shape.from(try Triangle.new(gpa, 3, 4, 7)));
+    try all.append(gpa, Shape.from(try Circle.new(gpa, 5)));
+    try all.append(gpa, Shape.from(try Square.new(gpa, 8)));
+
+    for (all.items) |shape| {
+        // mtl.debug(@src(), "is circle:{}, is triangle:{}", .{shape.is(.circle), shape.is(.triangle)});
+        // item.draw();
+        if (shape.is(.circle)) {
+            const obj = shape.as(*Circle);
+            obj.draw();
+        } else if (shape.is(.triangle)) {
+            const obj = shape.as(*Triangle);
+            obj.draw();
+        } else {
+            mtl.debug(@src(), "Drawing thru shape interface:", .{});
+            shape.draw();
+        }
+    }
 }
 
-fn charToDigit(c: u8) u8 {
-    return switch (c) {
-        '0'...'9' => c - '0',
-        'A'...'Z' => c - 'A' + 10,
-        'a'...'z' => c - 'a' + 10,
-        else => std.math.maxInt(u8),
-    };
-}

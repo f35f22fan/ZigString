@@ -1,6 +1,5 @@
 const std = @import("std");
 const builtin = @import("builtin");
-const Str = @import("String.zig");
 const Ctring = @import("Ctring.zig");
 const mtl = @import("mtl.zig");
 const Allocator = std.mem.Allocator;
@@ -40,6 +39,14 @@ pub fn getEnv(gpa: Allocator, env: std.process.Environ, folder: Folder) ![]const
     return try env.getAlloc(gpa, var_name);
 }
 
+pub fn getHomeDir(gpa: Allocator, io: std.Io, env: std.process.Environ, options: std.Io.Dir.OpenOptions) !std.Io.Dir {
+    const home = try getEnv(gpa, env, Folder.Home);
+    defer gpa.free(home);
+
+    const dir = try std.Io.Dir.openDirAbsolute(io, home, options);
+    return dir;
+}
+
 pub fn getHome2(gpa: Allocator, env: std.process.Environ, subpath: ?Ctring) !Ctring {
     const home = try getEnv(gpa, env, Folder.Home);
     defer gpa.free(home);
@@ -52,32 +59,20 @@ pub fn getHome2(gpa: Allocator, env: std.process.Environ, subpath: ?Ctring) !Ctr
     return home_str;
 }
 
-pub fn getHome(gpa: Allocator, env: std.process.Environ, subpath: ?Str) !Str {
-    const home = try getEnv(gpa, env, Folder.Home);
-    defer gpa.free(home);
-
-    var home_str = try Str.New(home);
-    if (subpath) |s| {
-        try home_str.add(s);
-    }
-
-    return home_str;
-}
-
-pub fn listFiles(gpa: Allocator, folder: ?Folder, subdir: ?Str) !std.ArrayList(FileEntry) {
+pub fn listFiles(gpa: Allocator, folder: ?Folder, subdir: ?Ctring) !std.ArrayList(FileEntry) {
     var dir: std.Io.Dir = undefined;
 
-    var fullpath: Str = Str.New();
+    var fullpath: Ctring = Ctring.Empty();
     defer fullpath.deinit();
 
     if (folder) |f| {
         fullpath = switch (f) {
-            .Home => try getHome(gpa, null),
+            .Home => try getHome2(gpa, null),
             .Config => return error.BadArg, // to be implemented!
         };
 
         if (subdir) |subpath| {
-            if (!subpath.startsWithCp('/') and !fullpath.endsWithCp('/')) {
+            if (!subpath.startsWithAscii("/") and !fullpath.endsWithAscii("/")) {
                 try fullpath.addAscii("/");
             }
 
@@ -111,22 +106,16 @@ pub fn listFiles(gpa: Allocator, folder: ?Folder, subdir: ?Str) !std.ArrayList(F
 }
 
 pub fn listFilesUtf8(gpa: Allocator, folder: ?Folder, subdir: ?[]const u8) !std.ArrayList(FileEntry) {
-    var subpath: ?Str = null;
+    var subpath: ?Ctring = null;
     defer {
         if (subpath) |sp| {
             sp.deinit();
         }
     }
     if (subdir) |sd| {
-        subpath = try Str.From(sd);
+        subpath = try Ctring.New(sd);
     }
     return listFiles(gpa, folder, subpath);
-}
-
-pub fn openDir(gpa: Allocator, io: std.Io, fullpath: Str) !std.Io.Dir {
-    var bytes = try fullpath.toUtf8(gpa);
-    defer bytes.deinit(gpa);
-    return openDirUtf8(io, bytes.items);
 }
 
 pub fn openDir2(gpa: Allocator, io: std.Io, fullpath: Ctring) !std.Io.Dir {
@@ -154,12 +143,6 @@ pub fn readAll(a: Allocator, reader: *std.Io.Reader) !ArrayList(u8) {
     }
 
     return arr;
-}
-
-pub fn readFile(gpa: Allocator, io: std.Io, full_path: Str) !ArrayList(u8) {
-    var bytes = try full_path.toUtf8(gpa);
-    defer bytes.deinit(gpa);
-    return readFileUtf8(gpa, io, bytes.items);
 }
 
 pub fn readFile2(gpa: Allocator, io: std.Io, full_path: Ctring) !ArrayList(u8) {

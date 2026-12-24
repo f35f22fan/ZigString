@@ -1,6 +1,5 @@
 pub const Ctring = @This();
 const std = @import("std");
-const builtin = @import("builtin");
 const unicode = std.unicode;
 const ArrayList = std.ArrayList;
 const HashMap = std.AutoHashMap;
@@ -8,7 +7,7 @@ const Allocator = std.mem.Allocator;
 const expect = std.testing.expect;
 const maxInt = std.math.maxInt;
 
-pub const io = @import("io.zig");
+pub const mio = @import("io.zig");
 pub const mtl = @import("mtl.zig");
 
 const zg_codepoint = @import("code_point");
@@ -23,6 +22,39 @@ pub const CpSlice = []Cp;
 pub const ConstCpSlice = []const Cp;
 pub const Direction = enum(u8) { Forward, Back };
 pub const Error = error{ Other };
+
+pub const CaseSensitive = enum(u8) {
+    yes,
+    no,
+};
+
+pub const Args = struct {
+    from: usize = 0,
+    cs: CaseSensitive = CaseSensitive.yes,
+    look_ahead: bool = true,
+
+    pub fn From(self: Args, at_arg: usize) Args {
+        return Args{ .cs = self.cs, .from = at_arg, .look_ahead = self.look_ahead };
+    }
+};
+
+pub const GraphemeRange = struct {
+    a: Cp,
+    b: Cp,
+
+    pub fn New(a: Cp, b: Cp) GraphemeRange {
+        return .{ .a = a, .b = b };
+    }
+
+    pub fn format(self: GraphemeRange, writer: *std.Io.Writer) !void {
+        try writer.print("Range{{{}-{}}}", .{ self.a, self.b });
+    }
+};
+
+pub const RetainCapacity = enum(u8) {
+    yes,
+    no,
+};
 
 const Dict = struct {
     hash: HashMap(Cp, SliceRC),
@@ -49,6 +81,141 @@ const Range = struct {
     end: usize = 0,
 };
 
+pub fn Iterator(comptime T: type) type {
+    return struct {
+        const Self = @This();
+        items: []T,
+        at: usize = 0,
+        first_time: bool = true,
+
+        pub fn New(a: []T) Self {
+            return Iterator(T){
+                .items = a,
+            };
+        }
+
+        pub fn add(self: *Self, n: usize) void {
+            self.at += n;
+        }
+
+        pub fn continueFrom(self: *Self, idx: usize) void {
+            self.at = idx;
+            self.first_time = true;
+        }
+
+        pub fn current(self: Self) ?T {
+            if (self.at >= self.size())
+                return null;
+            return self.items[self.at];
+        }
+
+        pub fn go(self: *Self, dir: Direction) ?*T {
+            return if (dir == .Back) self.prevPtr() else self.nextPtr();
+        }
+
+        pub fn hasMore(self: *const Self, dir: Direction) bool {
+            return if (dir == .Forward) self.at + 1 < self.items.len else self.at > 0;
+        }
+
+        inline fn nextIdx(self: *Self) ?usize {
+            if (self.first_time) {
+                self.first_time = false;
+                return if (self.at >= self.size()) null else self.at;
+            } else {
+                if (self.at + 1 >= self.size()) {
+                    return null;
+                }
+                self.at += 1;
+                return self.at;
+            }
+        }
+
+        pub fn nextPtr(self: *Self) ?*T {
+            if (self.nextIdx()) |idx| {
+                return &self.items[idx];
+            }
+
+            return null;
+        }
+
+        pub fn next(self: *Self) ?T {
+            if (self.nextIdx()) |idx| {
+                return self.items[idx];
+            }
+
+            return null;
+        }
+
+        pub fn peekFirst(self: *Self) ?*T {
+            return if (self.items.len == 0) null else &self.items[0];
+        }
+
+        pub fn peekLast(self: *Self) ?*T {
+            return if (self.items.len == 0) null else &self.items[self.items.len - 1];
+        }
+
+        pub fn peekNext(self: Self) ?*T {
+            const a = self.at + 1;
+            return if (a >= self.items.len) null else &self.items[a];
+        }
+
+        pub fn peekPrev(self: Self) ?*T {
+            if (self.at == 0 or (self.at - 1) >= self.size()) {
+                return null;
+            }
+
+            return &self.items[self.at - 1];
+        }
+
+        inline fn prevIdx(self: *Self) ?usize {
+            if (self.first_time) {
+                self.first_time = false;
+                return self.at;
+            } else {
+                if (self.at == 0)
+                    return null;
+                self.at -= 1;
+                return self.at;
+            }
+        }
+
+        pub fn prevPtr(self: *Self) ?*T {
+            // const was_at = self.at;
+            // const was_ft = self.first_time;
+            const idx = self.prevIdx();
+            // mtl.debug(@src(), "was_at:{}, is_at:{?}, was_first_time:{}, is_first_time:{}", .{was_at, idx, was_ft, self.first_time});
+
+            if (idx) |pos| {
+                return &self.items[pos];
+            }
+
+            return null;
+        }
+
+        pub fn prev(self: *Self) ?T {
+            if (self.prevIdx()) |idx| {
+                return self.items[idx];
+            }
+
+            return null;
+        }
+
+        inline fn size(self: Self) usize {
+            return self.items.len;
+        }
+
+        pub fn toStart(self: *Self) void {
+            self.at = 0;
+            self.first_time = true;
+        }
+
+        pub fn toEnd(self: *Self) void {
+            self.at = if (self.size() == 0) 0 else self.size() - 1;
+            self.first_time = true;
+        }
+    };
+}
+
 pub const CtringIterator = struct {
     str: *const Ctring,
     pos: usize,
@@ -61,7 +228,7 @@ pub const CtringIterator = struct {
     }
 
     pub fn FromView(v: *const View, from: ?usize) CtringIterator {
-        const pos = if (from) |i| i+v.start else v.start;
+        const pos = if (from) |i| v.start + i else v.start;
         return CtringIterator{ .str = v.s, .pos = pos, .range = .{.start=v.start, .end=v.end} };
     }
 
@@ -120,10 +287,9 @@ pub const CtringIterator = struct {
 };
 
 pub const View = struct {
-/// The `start` and `end` fields must contain absolute values. Thus all input
-/// Range args to the methods of `View` must contain absolute values. But for
-/// convenience the default constructor .{} (which is thus initialized to zeroes)
-/// is interpreted as to contain the whole string.
+/// The `start` and `end` fields contain absolute values. The
+/// position arguments to methods are relative to these values.
+/// Returned position values are also relative to `start` and `end`.
     start: usize,
     end: usize,
     s: *const Ctring,
@@ -132,68 +298,95 @@ pub const View = struct {
         return self.end;
     }
 
-    pub fn endsWith(self: View, rhs: Ctring) bool {
+    // `index` is relative to this `View`
+    pub fn at(self: View, index: usize) ?Grapheme {
+        if (index >= self.end) {
+            return null;
+        }
+
+        return self.s.at(self.start + index);
+    }
+
+    pub fn beforeLast(self: View) ?usize {
+        return if (self.end == 0) null else self.end - self.start - 1;
+    }
+
+    pub fn endsWith(self: View, rhs: Ctring, cs: CaseSensitive) bool {
         const rsz = rhs.size();
         if (rsz > self.size()) {
             return false;
         }
 
-        return self.s.find(rhs, .{.start=self.end - rsz, .end=self.end}) != null;
+        return self.s.find(rhs, .{.start=self.end - rsz, .end=self.end}, cs) != null;
     }
 
-    pub fn endsWithAscii(self: View, rhs: []const u8) bool {
+    pub fn endsWithAscii(self: View, rhs: []const u8, cs: CaseSensitive) bool {
         const rsz = rhs.len;
         if (rsz > self.size()) {
             return false;
         }
 
-        return self.s.findAscii(rhs, .{.start=self.end - rsz, .end=self.end}) != null;
+        return self.s.findAscii(rhs, .{.start=self.end - rsz, .end=self.end}, cs) != null;
     }
 
-    pub fn endsWithUtf8(self: View, rhs: []const u8) bool {
+    pub fn endsWithUtf8(self: View, rhs: []const u8, cs: CaseSensitive) bool {
         var s = Ctring.New(rhs) catch return false;
         defer s.deinit();
-        return self.endsWith(s);
+        return self.endsWith(s, cs);
     }
 
-    pub fn eq(self: View, rhs: Ctring) bool {
+    pub fn endsWithView(self: View, rhs: View, cs: CaseSensitive) bool {
+        const rhs_sz = rhs.size();
+        const sz = self.size();
+        if (rhs_sz > sz) {
+            return false;
+        }
+        var r = self.range();
+        r.start += sz - rhs_sz;
+        return self.s.findView(rhs, r, cs) != null;
+    }
+
+    pub fn eq(self: View, rhs: Ctring, cs: CaseSensitive) bool {
         if (self.size() != rhs.size()) {
             return false;
         }
 
-        return rhs.find(self.s, self.range()) != null;
+        return rhs.find(self.s, self.range(), cs) != null;
     }
 
-    pub fn eqAscii(self: View, ascii: []const u8) bool {
-        const self_len = self.end - self.start;
+    pub fn eqAscii(self: View, ascii: []const u8, cs: CaseSensitive) bool {
+        const self_len = self.size();
         if (ascii.len != self_len) {
             return false;
         }
         if (ascii.len == 0 and (self_len == 0)) {
             return true;
         }
-        return self.s.eqAscii(ascii, self.range());
+        return self.s.eqAscii(ascii, self.range(), cs);
     }
 
-    pub fn eqUtf8(self: View, rhs: []const u8) bool {
+    pub fn eqUtf8(self: View, rhs: []const u8, cs: CaseSensitive) bool {
         var s = Ctring.New(rhs) catch return false;
         defer s.deinit();
-        return s.eqView(self);
+        return s.eqView(self, .{}, cs);
     }
 
-    pub fn find(self: View, needles: Ctring, from: ?usize) ?usize {
+    pub fn find(self: View, needles: Ctring, from: ?usize, cs: CaseSensitive) ?usize {
         const r: Range = if (from) |f| .{.start=f, .end=self.end} else self.range();
-        return self.s.find(needles, r);
+        const ret = self.s.find(needles, r, cs) orelse return null;
+        return ret - self.start; // return position relative to this view
     }
 
-    pub fn findAscii(self: View, needles: []const u8, from: ?usize) ?usize {
+    pub fn findAscii(self: View, needles: []const u8, from: ?usize, cs: CaseSensitive) ?usize {
         const r: Range = if (from) |f| .{.start=f, .end=self.end} else self.range();
-        return self.s.findAscii(needles, r);
+        const ret = self.s.findAscii(needles, r, cs) orelse return null;
+        return ret - self.start;
     }
 
-    pub fn findUtf8(self: View, needles: []const u8, from: ?usize) ?usize {
+    pub fn findUtf8(self: View, needles: []const u8, from: ?usize, cs: CaseSensitive) ?usize {
         const r: Range = if (from) |f| .{.start=f, .end=self.end} else self.range();
-        return self.s.findUtf8(needles, r);
+        const ret = self.s.findUtf8(needles, r, cs) orelse return null;
+        return ret - self.start;
     }
 
     pub fn format(self: *const View, writer: *std.Io.Writer) !void {
@@ -223,17 +416,39 @@ pub const View = struct {
     pub fn iteratorFromEnd(self: *const View) CtringIterator {
         return CtringIterator.FromView(self, self.end - self.start - 1);
     }
+
+    pub fn lastGrapheme(self: View) ?Grapheme {
+        if (self.end - self.start < 1) {
+            return null;
+        }
+        return self.s.at(self.start + self.end - 1);
+    }
     
-    pub fn lastIndexOf(self: View, needles: Ctring) ?usize {
-        return self.s.lastIndexOf(needles, self.range());
+    pub fn lastIndexOf(self: View, needles: Ctring, cs: CaseSensitive) ?usize {
+        const ret = self.s.lastIndexOf(needles, self.range(), cs) orelse return null;
+        return ret - self.start;
     }
 
-    pub fn lastIndexOfAscii(self: View, needles: []const u8) ?usize {
-        return self.s.lastIndexOfAscii(needles, self.range());
+    pub fn lastIndexOfAscii(self: View, needles: []const u8, cs: CaseSensitive) ?usize {
+        const ret = self.s.lastIndexOfAscii(needles, self.range(), cs) orelse return null;
+        return ret - self.start;
     }
 
-    pub fn lastIndexOfUtf8(self: View, needles: []const u8) ?usize {
-        return self.s.lastIndexOfUtf8(needles, self.range());
+    pub fn lastIndexOfUtf8(self: View, needles: []const u8, cs: CaseSensitive) ?usize {
+        const ret = self.s.lastIndexOfUtf8(needles, self.range(), cs) orelse return null;
+        return ret - self.start;
+    }
+
+    pub fn leftView(self: View, from: usize) View {
+        return .{.s = self.s, .start = 0, .end = self.start + from};
+    }
+
+    pub fn view(self: View, start: usize, end: usize) View {
+        return .{.s = self.s, .start = self.start + start, .end = self.start + end};
+    }
+
+    pub fn matchesView(self: View, rhs: View, args: Args) ?usize {
+        return self.s.matchesView(rhs, args);
     }
 
     pub fn mid(self: View, from: usize) View {
@@ -258,15 +473,15 @@ pub const View = struct {
 
     /// parseInt tries to parse this string as an integer of type `T` in base `radix`.
     pub fn parseInt(self: View, comptime T: type, radix: u8) !T {
-        var buf = try self.toBytes(ctring_a);
-        defer buf.deinit(ctring_a);
+        var buf = try self.toBytes(str_alloc);
+        defer buf.deinit(str_alloc);
         return std.fmt.parseInt(T, buf.items, radix);
     }
 
     /// parseFloat tries to parse this string as an floating point number of type `T`.
     pub fn parseFloat(self: View, comptime T: type) !T {
-        var buf = try self.toBytes(ctring_a);
-        defer buf.deinit(ctring_a);
+        var buf = try self.toBytes(str_alloc);
+        defer buf.deinit(str_alloc);
         return std.fmt.parseFloat(T, buf.items);
     }
 
@@ -281,21 +496,23 @@ pub const View = struct {
 
     pub fn split(self: View, sep: Ctring, keep_empty_parts: bool) !ArrayList(View) {
         var arr: ArrayList(View) = .empty;
-        errdefer arr.deinit(ctring_a);
-        var at_idx: usize = self.start;
+        errdefer arr.deinit(str_alloc);
+        var from_idx: usize = self.start;
         const sep_size = sep.size();
-        while (at_idx < self.end) {
-            const r: Range = .{.start=at_idx, .end=self.end};
-            if (self.s.find(sep, r)) |idx| {
-                const new_view = self.s.view(at_idx, idx);
-                const is_empty = (new_view.end - new_view.start == 0);
-                if (keep_empty_parts or !is_empty) {
-                    try arr.append(ctring_a, new_view);
+        while (from_idx < self.end) {
+            const r: Range = .{.start=from_idx, .end=self.end};
+            _ = &r;
+            
+            if (self.find(sep, from_idx, .yes)) |found_at| {
+                // mtl.debug(@src(), "{} from={}, found_at={}", .{r, from_idx, found_at});
+                const new_view = self.s.view(from_idx, found_at);
+                if (keep_empty_parts or !new_view.isEmpty()) {
+                    try arr.append(str_alloc, new_view);
                 }
-                at_idx = idx + sep_size;
+                from_idx = found_at + sep_size;
             } else {
-                const new_view = self.s.view(at_idx, self.end);
-                try arr.append(ctring_a, new_view);
+                const new_view = self.s.view(from_idx, self.end);
+                try arr.append(str_alloc, new_view);
                 break;
             }
         }
@@ -305,21 +522,21 @@ pub const View = struct {
 
     pub fn splitAscii(self: View, sep: []const u8, keep_empty_parts: bool) !ArrayList(View) {
         var arr: ArrayList(View) = .empty;
-        errdefer arr.deinit(ctring_a);
+        errdefer arr.deinit(str_alloc);
         var at_idx: usize = self.start;
         const sep_size = sep.len;
         while (at_idx < self.end) {
             const r: Range = .{.start=at_idx, .end=self.end};
-            if (self.s.findAscii(sep, r)) |idx| {
+            if (self.s.findAscii(sep, r, .yes)) |idx| {
                 const new_view = self.s.view(at_idx, idx);
                 const is_empty = (new_view.end - new_view.start == 0);
                 if (keep_empty_parts or !is_empty) {
-                    try arr.append(ctring_a, new_view);
+                    try arr.append(str_alloc, new_view);
                 }
                 at_idx = idx + sep_size;
             } else {
                 const new_view = self.s.view(at_idx, self.end);
-                try arr.append(ctring_a, new_view);
+                try arr.append(str_alloc, new_view);
                 break;
             }
         }
@@ -334,26 +551,26 @@ pub const View = struct {
     }
 
     pub fn splitPairAt(self: View, idx: usize, sep_len: usize) ![2]View {
-        const v1 = self.s.view(self.start, idx);
-        const v2 = self.s.view(idx + sep_len, self.end);
-        return .{v1, v2};
+        const view1 = self.s.view(self.start, self.start + idx);
+        const view2 = self.s.view(self.start + idx + sep_len, self.end);
+        return .{view1, view2};
     }
 
-    pub fn startsWith(self: View, needles: Ctring) bool {
-        const r: Range = .{.start=self.start, .end=self.start+needles.size()};
-        return self.s.find(needles, r) != null;
+    pub fn startsWith(self: View, needles: Ctring, cs: CaseSensitive) bool {
+        const r: Range = .{.start = self.start, .end = self.start + needles.size()};
+        return self.s.find(needles, r, cs) != null;
     }
 
-    pub fn startsWithAscii(self: View, rhs: []const u8) bool {
-        const r: Range = .{.start=self.start, .end=self.start + rhs.len};
-        return self.s.findAscii(rhs, r) != null;
+    pub fn startsWithAscii(self: View, rhs: []const u8, cs: CaseSensitive) bool {
+        const r: Range = .{.start = self.start, .end = self.start + rhs.len};
+        return self.s.findAscii(rhs, r, cs) != null;
     }
 
-    pub fn startsWithUtf8(self: View, rhs: []const u8) bool {
+    pub fn startsWithUtf8(self: View, rhs: []const u8, cs: CaseSensitive) bool {
         var s = Ctring.New(rhs) catch return false;
         defer s.deinit();
         const r: Range = .{.start=self.start, .end=self.start+s.size()};
-        return self.s.findUtf8(rhs, r) != null;
+        return self.s.findUtf8(rhs, r, cs) != null;
     }
 
     pub fn toBytes(self: View, a: Allocator) !ArrayList(u8) {
@@ -374,7 +591,7 @@ pub const View = struct {
         var iter = self.iterator(null);
         while (iter.next()) |gr| {
             const one_cp = gr.oneCp() orelse break;
-            if (std.mem.containsAtLeastScalar(Cp, &CpsToTrim, 1, one_cp)) {
+            if (std.mem.containsAtLeastScalar(Cp, &CpsToTrim, one_cp, 1)) {
                 found += 1;
             } else {
                 break;
@@ -393,8 +610,8 @@ pub const View = struct {
         var found: usize = 0;
         var iter = self.iteratorFromEnd();
         while (iter.prev()) |gr| {
-            const one_cp = gr.oneCp() orelse break;
-            if (std.mem.containsAtLeastScalar(Cp, &CpsToTrim, 1, one_cp)) {
+            const c = gr.oneCp() orelse break;
+            if (std.mem.containsAtLeastScalar(Cp, &CpsToTrim, c, 1)) {
                 found += 1;
             } else {
                 break;
@@ -416,8 +633,8 @@ pub const View = struct {
                         try printBytes(buf.items[self.v.start..self.v.end], writer, self.context);
                     },
                     .utf8 => |*utf8| {
-                        var buf = utf8_to_bytes(ctring_a, utf8, self.v.start, self.v.end) catch return std.Io.Writer.Error.WriteFailed;
-                        defer buf.deinit(ctring_a);
+                        var buf = utf8_to_bytes(str_alloc, utf8, self.v.start, self.v.end) catch return std.Io.Writer.Error.WriteFailed;
+                        defer buf.deinit(str_alloc);
                         try printBytes(buf.items, writer, self.context);
                     },
                 }
@@ -436,12 +653,12 @@ const Grapheme_ = struct {
             },
             .cps => |cps| {
                 var buf: ArrayList(u8) = .empty;
-                defer buf.deinit(ctring_a);
+                defer buf.deinit(str_alloc);
                 var tmp: [4]u8 = undefined;
                 for (cps) |cp| {
                     const c: u21 = @intCast(cp);
                     const len = unicode.utf8Encode(c, &tmp) catch return std.Io.Writer.Error.WriteFailed;
-                    buf.appendSlice(ctring_a, tmp[0..len]) catch return std.Io.Writer.Error.WriteFailed;
+                    buf.appendSlice(str_alloc, tmp[0..len]) catch return std.Io.Writer.Error.WriteFailed;
                 }
                 
                 try printBytes(buf.items, writer, self.context);
@@ -472,15 +689,69 @@ pub const Grapheme = struct {
         return my_cp == cp;
     }
 
+    pub fn eqGr(self: Grapheme, input: Grapheme, cs: CaseSensitive) bool {
+        switch (self.data) {
+            .cps => |cp_arr| {
+                switch (input.data) {
+                    .cps => |in_cp_arr| {
+                        if (cs == .yes) {
+                            return std.mem.eql(Cp, cp_arr, in_cp_arr);
+                        } else {
+                            if (cp_arr.len != in_cp_arr.len) {
+                                return false;
+                            }
+                            for (cp_arr, in_cp_arr) |a, b| {
+                                if ((a | 32) != (b | 32)) {
+                                    return false;
+                                }
+                            }
+                            return true;
+                            // return std.ascii.eqlIgnoreCase(cp_arr, in_cp_arr);
+                        }
+                    },
+                    .ascii => |byte| {
+                        if (cp_arr.len != 1) {
+                            return false;
+                        }
+
+                        const bit: u8 = if (cs == .yes) 0 else 32;
+                        return (byte | bit) == (cp_arr[0] | bit);
+
+                        // if (cs == .yes) {
+                        //     return cp_arr[0] == byte;
+                        // } else {
+                        //     return (cp_arr[0] | 32) == (byte | 32);
+                        // }
+                    }
+                }
+            },
+            .ascii => |byte| {
+                switch (input.data) {
+                    .cps => |cp_arr| {
+                        if (cp_arr.len != 1) {
+                            return false;
+                        }
+
+                        return cp_arr[0] == byte;
+                    },
+                    .ascii => |in_byte| {
+                        const bit: u8 = if (cs == .yes) 0 else 32;
+                        return (byte | bit) == (in_byte | bit);
+                    }
+                }
+            }
+        }
+    }
+
     pub fn eqUtf8(self: Grapheme, str: []const u8) bool {
         var gc_iter = Graphemes.iterator(str);
         var graphemes: ArrayList(Cp) = .empty;
-        defer graphemes.deinit(ctring_a);
+        defer graphemes.deinit(str_alloc);
         while (gc_iter.next()) |grapheme_bytes| {
             const bytes = grapheme_bytes.bytes(str);
             var cp_iter = zg_codepoint.Iterator{ .bytes = bytes };
             while (cp_iter.next()) |obj| {
-                graphemes.append(ctring_a, obj.code) catch return false;
+                graphemes.append(str_alloc, obj.code) catch return false;
             }
         }
 
@@ -503,6 +774,17 @@ pub const Grapheme = struct {
 
     pub fn _(self: *const Grapheme, context: i32) Grapheme_ {
         return .{ .gr = self, .context = context };
+    }
+
+    pub fn getCodepoint(self: Grapheme) ?Cp {
+        return self.oneCp();
+    }
+
+    pub fn isAscii(self: Grapheme) bool {
+        switch (self.data) {
+            .ascii => return true,
+            else => return false,
+        }
     }
 
     fn isAsciiAWordChar(cp: Cp) bool {
@@ -578,7 +860,7 @@ pub fn addGraphemeCluster(dict: *Dict, gr: []const Cp, count: ?u32) !Cp {
         }
     }
 
-    const rc: SliceRC = .{.count = increase_by, .slice = try ctring_a.dupe(Cp, gr)};
+    const rc: SliceRC = .{.count = increase_by, .slice = try str_alloc.dupe(Cp, gr)};
     // mtl.debug(@src(), "last_id: {}", .{dict.last_id});
     const id: Cp = @intCast(dict.last_id - 1);
     dict.last_id = id;
@@ -594,24 +876,24 @@ const Utf8 = struct {
     fn New(input: []const u8) !Utf8 {
         var gc_iter = Graphemes.iterator(input);
         var grapheme: ArrayList(Cp) = .empty;
-        defer grapheme.deinit(ctring_a);
+        defer grapheme.deinit(str_alloc);
         var utf8: Utf8 = .{};
-        try utf8.arr.ensureTotalCapacity(ctring_a, input.len * 2);
+        try utf8.arr.ensureTotalCapacity(str_alloc, input.len * 2);
 
         while (gc_iter.next()) |grapheme_bytes| {
             const bytes = grapheme_bytes.bytes(input);
             var cp_iter = zg_codepoint.Iterator{ .bytes = bytes };
             grapheme.clearRetainingCapacity();
             while (cp_iter.next()) |obj| {
-                try grapheme.append(ctring_a, obj.code);
+                try grapheme.append(str_alloc, obj.code);
             }
 
             if (grapheme.items.len == 1) {
-                try utf8.arr.append(ctring_a, grapheme.items[0]);
+                try utf8.arr.append(str_alloc, grapheme.items[0]);
             } else if (grapheme.items.len > 1) {
                 const dict: *Dict = try utf8.dictMut();
                 const id = try addGraphemeCluster(dict, grapheme.items, null);
-                try utf8.arr.append(ctring_a, id);
+                try utf8.arr.append(str_alloc, id);
             } else {
                 mtl.trace(@src());
             }
@@ -624,23 +906,40 @@ const Utf8 = struct {
         if (self.dict) |d| {
             return d;
         }
-        const d = try ctring_a.create(Dict);
-        d.hash = .init(ctring_a);
+        const d = try str_alloc.create(Dict);
+        d.hash = .init(str_alloc);
         d.last_id = -1;
         self.dict = d;
         return d;
     }
 
     pub fn addAscii(self: *Utf8, arr: []const u8) !void {
-        const slice = try self.arr.addManyAsSlice(ctring_a, arr.len);
+        const slice = try self.arr.addManyAsSlice(str_alloc, arr.len);
         for (slice, arr) |*a, b| {
             a.* = b;
         }
     }
 
+    pub fn addGrapheme(self: *Utf8, g: Grapheme) !void {
+        switch (g.data) {
+            .ascii => |byte| {
+                try self.arr.append(str_alloc, byte);
+            },
+            .cps => |cps| {
+                if (cps.len == 1) {
+                    try self.arr.append(str_alloc, cps[0]);
+                } else {
+                    const dict: *Dict = try self.dictMut();
+                    const id = try addGraphemeCluster(dict, cps, null);
+                    try self.arr.append(str_alloc, id);
+                }
+            }
+        }
+    }
+
     pub fn addUtf(self: *Utf8, rhs: *const Utf8) !void {
         const offset: usize = self.arr.items.len;
-        try self.arr.appendSlice(ctring_a, rhs.arr.items);
+        try self.arr.appendSlice(str_alloc, rhs.arr.items);
 
         const rdict = rhs.dict orelse return;
         for (self.arr.items[offset..]) |*cp| {
@@ -653,19 +952,43 @@ const Utf8 = struct {
         }
     }
 
+    pub fn clear(self: *Utf8, retain: RetainCapacity) void {
+        if (retain == .yes) {
+            self.arr.clearRetainingCapacity();
+        } else {
+            self.arr.clearAndFree(str_alloc);
+        }
+
+        if (self.dict) |d| {
+            var iter = d.hash.iterator();
+            while (iter.next()) |entry| {
+                const rc: *const SliceRC = entry.value_ptr;
+                str_alloc.free(rc.slice);
+            }
+
+            if (retain == .yes) {
+                d.hash.clearRetainingCapacity();
+            } else {
+                d.hash.clearAndFree();
+            }
+            
+            d.last_id = -1;
+        }
+    }
+
     pub fn clone(self: Utf8, range: Range) !Utf8 {
         const end = if (range.end == 0) self.arr.items.len else range.end;
         var utf: Utf8 = .{};
         const slice_to_copy = self.arr.items[range.start..end];
-        try utf.arr.ensureUnusedCapacity(ctring_a, slice_to_copy.len * 3);
+        try utf.arr.ensureUnusedCapacity(str_alloc, slice_to_copy.len * 3);
         for (slice_to_copy) |cp| {
             if (cp >= 0) {
-                try utf.arr.append(ctring_a, cp);
+                try utf.arr.append(str_alloc, cp);
             } else {
                 const source_dict: *Dict = self.dict orelse return error.Other;
                 const rc = source_dict.hash.get(cp) orelse return error.Other;
                 const id = try addGraphemeCluster(try utf.dictMut(), rc.slice, rc.count);
-                try utf.arr.append(ctring_a, id);
+                try utf.arr.append(str_alloc, id);
             }
         }
 
@@ -673,20 +996,23 @@ const Utf8 = struct {
     }
 
     pub fn deinit(self: *Utf8) void {
-        self.arr.deinit(ctring_a);
+        self.arr.deinit(str_alloc);
         if (self.dict) |dict_| {
             var iter = dict_.hash.iterator();
             while (iter.next()) |entry| {
                 const rc: *const SliceRC = entry.value_ptr;
-                ctring_a.free(rc.slice);
+                str_alloc.free(rc.slice);
             }
 
             dict_.hash.deinit();
-            ctring_a.destroy(dict_);
+            str_alloc.destroy(dict_);
         }
     }
 
-    pub fn findAscii(self: Utf8, needles: []const u8, range: Range) ?usize {
+    pub fn findAscii(self: Utf8, needles: []const u8, range: Range, cs: CaseSensitive) ?usize {
+        if (cs == .no) {
+            unreachable;
+        }
         const haystack = self.arr.items[range.start..range.end];
         for (0..haystack.len) |i| {
             if (needles.len > haystack[i..].len) {
@@ -709,7 +1035,7 @@ const Utf8 = struct {
         return null;
     }
 
-    pub fn find(self: Utf8, needles_utf: Utf8, source_range: Range, needle_range: ?Range) ?usize {
+    pub fn find(self: Utf8, needles_utf: Utf8, source_range: Range, needle_range: ?Range, cs: CaseSensitive) ?usize {
         const haystack = self.arr.items[source_range.start..source_range.end];
         var n_start: usize = 0;
         var n_end: usize = needles_utf.arr.items.len;
@@ -739,9 +1065,20 @@ const Utf8 = struct {
                         equals = false;
                         break;
                     }
-                } else if (cp != rcp) {
-                    equals = false;
-                    break;
+                } else {
+                    if (cs == .yes) {
+                        if (cp != rcp) {
+                            equals = false;
+                            break;
+                        }
+                    } else {
+                        const a: u21 = @truncate(@as(u22, @bitCast(cp)));
+                        const b: u21 = @truncate(@as(u22, @bitCast(rcp)));
+                        equals = (toLowerCp(a) == toLowerCp(b));
+                        if (!equals) {
+                            break;
+                        }
+                    }
                 }
             }
 
@@ -775,7 +1112,7 @@ const Utf8 = struct {
             }
             const rc: *SliceRC = dict.hash.getPtr(cp) orelse return error.NotFound;
             if (rc.count == 1) {
-                ctring_a.free(rc.slice);
+                str_alloc.free(rc.slice);
                 _ = dict.hash.remove(cp);
             } else {
                 rc.count -= 1;
@@ -786,24 +1123,22 @@ const Utf8 = struct {
     fn replaceAscii(self: *Utf8, input: []const u8, start: usize, end: usize) !void {
         var slice: CpSlice = &.{};
         if (input.len > 0) {
-            slice = try ctring_a.alloc(Cp, input.len);
+            slice = try str_alloc.alloc(Cp, input.len);
             for (slice, input) |*c, d| {
                 c.* = d;
             }
-        // } else {
-        //     mtl.debug(@src(), "Skipped!", .{});
         }
 
         try self.removeFromDict(start, end);
-        try self.arr.replaceRange(ctring_a, start, end-start, slice);
+        try self.arr.replaceRange(str_alloc, start, end-start, slice);
         if (input.len > 0) {
-            ctring_a.free(slice);
+            str_alloc.free(slice);
         }
     }
 
     fn replaceWith(self: *Utf8, utf: Utf8, start: usize, end: usize) !void {
         try self.removeFromDict(start, end);
-        try self.arr.replaceRange(ctring_a, start, end - start, utf.arr.items);
+        try self.arr.replaceRange(str_alloc, start, end - start, utf.arr.items);
         const rdict: *const Dict = utf.dict orelse return;
         const dest_dict: *Dict = try self.dictMut();
         
@@ -812,13 +1147,13 @@ const Utf8 = struct {
             new: Cp,
         };
         var pairs: ArrayList(OldNew) = .empty;
-        defer pairs.deinit(ctring_a);
+        defer pairs.deinit(str_alloc);
         var iter = rdict.hash.iterator();
         while (iter.next()) |entry| {
             const old_id = entry.key_ptr.*;
             const rc = entry.value_ptr.*;
             const new_id = try addGraphemeCluster(dest_dict, rc.slice, rc.count);
-            try pairs.append(ctring_a, .{.old=old_id, .new=new_id});
+            try pairs.append(str_alloc, .{.old=old_id, .new=new_id});
         }
 
         for (self.arr.items[start..start+utf.arr.items.len]) |*cp| {
@@ -846,14 +1181,14 @@ const Ctring_ = struct {
     context: i32,
     s: *const Ctring,
     pub fn format(self: Ctring_, writer: *std.Io.Writer) !void {
-        if (self.s.data) |data_| {
-            switch (data_.*) {
+        if (self.s.data) |data| {
+            switch (data.*) {
                 .ascii => |buf| {
                     try printBytes(buf.items, writer, self.context);
                 },
                 .utf8 => |*utf8| {
-                    var buf = utf8_to_bytes(ctring_a, utf8, 0, utf8.arr.items.len) catch return std.Io.Writer.Error.WriteFailed;
-                    defer buf.deinit(ctring_a);
+                    var buf = utf8_to_bytes(str_alloc, utf8, 0, utf8.arr.items.len) catch return std.Io.Writer.Error.WriteFailed;
+                    defer buf.deinit(str_alloc);
                     try printBytes(buf.items, writer, self.context);
                 },
             }
@@ -867,34 +1202,29 @@ const Data = union(enum) {
 };
 
 data: ?*Data = null,
-var ctring_a: Allocator = std.testing.allocator;//std.heap.page_allocator;
+var str_alloc: Allocator = std.heap.page_allocator;
 
 pub fn Init(a: Allocator) void {
-    Ctring.ctring_a = a;
+    Ctring.str_alloc = a;
 }
 
 pub fn Ascii(ascii: []const u8) !Ctring {
-    var arr: ArrayList(u8) = .empty;
-    try arr.appendSlice(ctring_a, ascii);
-    const s = try init();
-    if (s.data) |data_| {
-        data_.* = Data {.ascii = arr};
-    }
+    var arr: std.ArrayList(u8) = .empty;
+    try arr.appendSlice(str_alloc, ascii);
+    const data_ptr = try str_alloc.create(Data);
+    data_ptr.* = Data {.ascii = arr};
 
-    return s;
+    return Ctring {.data = data_ptr};
 }
 
 pub fn New(input: []const u8) !Ctring {
-    const s = try init();
-    if (s.data) |d| {
-        d.* = Data {.utf8 = try Utf8.New(input)};
-    }
-
-    return s;
+    const data = try str_alloc.create(Data);
+    data.* = Data {.utf8 = try Utf8.New(input)};
+    return Ctring {.data = data};
 }
 
 pub fn Number(buf: []u8, comptime fmt_str: []const u8, num: anytype) !Ctring {
-    // example usage:
+    // Usage:
     // const n: isize = 27;
     // var buf: [256]u8 = undefined;
     // var s = try Ctring.Number(n, "{d}", &buf);
@@ -908,19 +1238,34 @@ pub fn Empty() Ctring {
     return Ctring{};
 }
 
-inline fn init() !Ctring {
-    const data = try ctring_a.create(Data);
-    return Ctring {.data = data};
-}
-
 pub fn deinit(self: Ctring) void {
     if (self.data) |data| {
         switch (data.*) {
-            .ascii => |*arr| arr.deinit(ctring_a),
+            .ascii => |*arr| arr.deinit(str_alloc),
             .utf8 => |*utf8| utf8.deinit(),
         }
 
-        ctring_a.destroy(data);
+        str_alloc.destroy(data);
+    }
+}
+
+pub fn beforeLast(self: Ctring) ?usize {
+    const sz = self.size();
+    return if (sz == 0) null else sz - 1;
+}
+
+pub fn clear(self: *Ctring, retain: RetainCapacity) void {
+    if (self.data) |data| {
+        switch (data.*) {
+            .ascii => |*arr| {
+                if (retain == .yes) {
+                    arr.clearRetainingCapacity();
+                } else {
+                    arr.clearAndFree(str_alloc);
+                }
+            },
+            .utf8 => |*utf8| utf8.clear(retain),
+        }
     }
 }
 
@@ -944,7 +1289,7 @@ pub fn add(self: *Ctring, rhs: Ctring) !void {
         .ascii => |*ascii| {
             switch (rdata.*) {
                 .ascii => |*rascii| {
-                    try ascii.appendSlice(ctring_a, rascii.items);
+                    try ascii.appendSlice(str_alloc, rascii.items);
                 },
                 else => unreachable,
             }
@@ -965,7 +1310,7 @@ pub fn addAscii(self: *Ctring, rhs: []const u8) !void {
             try utf.addAscii(rhs);
         },
         .ascii => |*ascii| {
-            try ascii.appendSlice(ctring_a, rhs);
+            try ascii.appendSlice(str_alloc, rhs);
         }
     }
 }
@@ -983,11 +1328,28 @@ pub fn addChar(self: *Ctring, c: Cp) !void {
     }
     switch (data.*) {
         .utf8 => |*utf| {
-            try utf.arr.append(ctring_a, c);
+            try utf.arr.append(str_alloc, c);
         },
         .ascii => |*ascii| {
             const b: u8 = @intCast(c);
-            try ascii.append(ctring_a, b);
+            try ascii.append(str_alloc, b);
+        }
+    }
+}
+
+pub fn addGrapheme(self: *Ctring, g: Grapheme) !void {
+    if (!g.isAscii() and self.isAscii()) {
+        try self.switchToUtf();
+    }
+
+    const data = try self.dataMut();
+    switch (data.*) {
+        .utf8 => |*utf| {
+            try utf.addGrapheme(g);
+        },
+        .ascii => |*ascii| {
+            const cp: u8 = @intCast(g.oneCp() orelse return error.Other);
+            try ascii.append(str_alloc, cp);
         }
     }
 }
@@ -1034,6 +1396,10 @@ pub fn at(self: Ctring, index: usize) ?Grapheme {
     return null;
 }
 
+pub fn betweenIndices(self: Ctring, start: usize, end: usize) !Ctring {
+    return self.clone(.{.start = start, .end = end});
+}
+
 const ChangeCase = enum(u8) {
     toLower,
     toUpper
@@ -1044,10 +1410,11 @@ pub fn changeCase(self: *Ctring, change: ChangeCase) void {
     switch (data.*) {
         .ascii => |*ascii| {
             for (ascii.items) |*byte| {
+                const case_byte = @as(u8, 32);
                 if (change == .toLower) {
-                    byte.* |= @as(u8, 32);
+                    byte.* |= case_byte;
                 } else {
-                    byte.* &= ~@as(u8, 32);
+                    byte.* &= ~case_byte;
                 }
             }
         },
@@ -1065,13 +1432,13 @@ pub fn changeCase(self: *Ctring, change: ChangeCase) void {
                     var rc = entry.value_ptr.*;
                     for (0..rc.slice.len) |i| {
                         const n: u21 = @intCast(rc.slice[i]);
-                        var n2: u21 = undefined;
+                        var new_case: u21 = undefined;
                         if (change == .toLower) {
-                            n2 = LetterCasing.toLower(n);
+                            new_case = LetterCasing.toLower(n);
                         } else {
-                            n2 = LetterCasing.toUpper(n);
+                            new_case = LetterCasing.toUpper(n);
                         }
-                        rc.slice[i] = n2;
+                        rc.slice[i] = new_case;
                     }
                 }
             }
@@ -1081,7 +1448,7 @@ pub fn changeCase(self: *Ctring, change: ChangeCase) void {
 
 pub fn changeToAsciiExtension(self: *Ctring, ext: []const u8) !void {
     // Simple implementation, for now doesn't account for .tar.* types of extensions
-    if (self.lastIndexOfAscii(".", .{})) |idx| {
+    if (self.lastIndexOfAscii(".", .{}, .yes)) |idx| {
         self.dropRight(idx);
     }
 
@@ -1090,21 +1457,16 @@ pub fn changeToAsciiExtension(self: *Ctring, ext: []const u8) !void {
 
 pub fn clone(self: Ctring, range: Range) !Ctring {
     const end = if (range.end == 0) self.afterLast() else range.end;
-    // mtl.debug(@src(), "{any}, end:{}, last:{}", .{range, end, self.size()});
     const data = self.data orelse return error.Other;
-
+    const r: Range = .{.start=range.start, .end=end};
     switch (data.*) {
-        .ascii => |ascii| {
-            mtl.debug(@src(), "range:{}-{}", .{range.start, end});
-            return Ctring.Ascii(ascii.items[range.start..end]);
+        .ascii => |*ascii| {
+            return Ctring.Ascii(ascii.items[r.start..r.end]);
         },
-        .utf8 => |utf| {
-            var result = try Ctring.init();
-            const rdata = try result.dataMut();
-            const r: Range = .{.start=range.start, .end=end};
-            // mtl.debug(@src(), "range:{any}, size:{}", .{r, self.size()});
+        .utf8 => |*utf| {
+            const rdata = try str_alloc.create(Data);
             rdata.* = Data {.utf8 = try utf.clone(r)};
-            return result;
+            return Ctring {.data = rdata};
         }
     }
 }
@@ -1114,7 +1476,7 @@ inline fn dataMut(self: *Ctring) !*Data {
         return d;
     }
 
-    const data = try ctring_a.create(Data);
+    const data = try str_alloc.create(Data);
     data.* = Data {.utf8 = .{}};
     self.data = data;
     return data;
@@ -1131,7 +1493,7 @@ pub fn codepointCount(self: Ctring) usize {
                     count += 1;
                 } else {
                     if (utf8.dict) |d| {
-                        if (d.get(cp)) |rc| {
+                        if (d.hash.get(cp)) |rc| {
                             count += rc.slice.len;
                         }
                     }
@@ -1167,7 +1529,7 @@ pub fn dictSize(self: Ctring) usize {
         switch (data_.*) {
             .utf8 => |*utf8| {
                 if (utf8.dict) |dict_| {
-                    return dict_.count();
+                    return dict_.hash.count();
                 }
             },
             else => {},
@@ -1189,37 +1551,37 @@ pub fn dropRight(self: *Ctring, from: usize) void {
     }
 }
 
-pub fn endsWith(self: Ctring, rhs: Ctring) bool {
+pub fn endsWith(self: Ctring, rhs: Ctring, cs: CaseSensitive) bool {
     const rsz = rhs.size();
     const sz = self.size();
     if (rsz > sz) {
         return false;
     }
-    return self.find(rhs, .{.start=sz-rsz, .end=sz}) != null;
+    return self.find(rhs, .{.start=sz-rsz, .end=sz}, cs) != null;
 }
 
-pub fn endsWithAscii(self: Ctring, rhs: []const u8) bool {
+pub fn endsWithAscii(self: Ctring, rhs: []const u8, cs: CaseSensitive) bool {
     const sz = self.size();
-    return self.findAscii(rhs, .{.start=sz - rhs.len, .end=sz}) != null;
+    return self.findAscii(rhs, .{.start=sz - rhs.len, .end=sz}, cs) != null;
 }
 
-pub fn endsWithUtf8(self: Ctring, rhs: []const u8) bool {
+pub fn endsWithUtf8(self: Ctring, rhs: []const u8, cs: CaseSensitive) bool {
     var s = Ctring.New(rhs) catch return false;
     defer s.deinit();
-    return self.endsWith(s);
+    return self.endsWith(s, cs);
 }
 
-pub fn eq(self: Ctring, rhs: Ctring, range: Range) bool {
+pub fn eq(self: Ctring, rhs: Ctring, range: Range, cs: CaseSensitive) bool {
     const end = if (range.end == 0) self.afterLast() else range.end;
     const count = end - range.start;
     if (count != rhs.size() or count > self.size()) {
         return false;
     }
 
-    return self.find(rhs, .{.start = range.start, .end=end}) != null;
+    return self.find(rhs, .{.start = range.start, .end=end}, cs) != null;
 }
 
-pub fn eqAscii(self: Ctring, rhs: []const u8, range: Range) bool {
+pub fn eqAscii(self: Ctring, rhs: []const u8, range: Range, cs: CaseSensitive) bool {
     const start = range.start;
     const end = if (range.end == 0) self.afterLast() else range.end;
     const count = end - start;
@@ -1231,22 +1593,32 @@ pub fn eqAscii(self: Ctring, rhs: []const u8, range: Range) bool {
     switch (data.*) {
         .ascii => |ascii| {
             const slice = ascii.items[start..end];
-            return std.mem.eql(u8, slice, rhs);
+
+            if (cs == .yes) {
+                return std.mem.eql(u8, slice, rhs);
+            } else {
+                return std.ascii.eqlIgnoreCase(slice, rhs);
+            }
         },
         .utf8 => |utf| {
-            return utf.findAscii(rhs, .{.start=start, .end=end}) != null;
+            return utf.findAscii(rhs, .{.start=start, .end=end}, cs) != null;
         }
     }
 }
 
-pub fn eqUtf8(self: Ctring, rhs: []const u8, range: Range) bool {
+pub fn eqUtf8(self: Ctring, rhs: []const u8, range: Range, cs: CaseSensitive) bool {
+    const e = self.isEmpty();
+    if (e or rhs.len == 0) {
+        return e == (rhs.len == 0);
+    }
+
     var s = Ctring.New(rhs) catch return false;
     defer s.deinit();
     
-    return self.eq(s, range);
+    return self.eq(s, range, cs);
 }
 
-pub fn eqView(self: Ctring, rhs: View) bool {
+pub fn eqView(self: Ctring, rhs: View, r: Range, cs: CaseSensitive) bool {
     const sz1 = self.size();
     const sz2 = rhs.size();
     if (sz1 != sz2) {
@@ -1257,10 +1629,10 @@ pub fn eqView(self: Ctring, rhs: View) bool {
         return true;
     }
 
-    return self.findView(rhs, .{}) != null;
+    return self.findView(rhs, r, cs) != null;
 }
 
-fn findUtfInAscii(heap_slice: []const u8, utf: Utf8, utf_range: Range) ?usize {
+fn findUtfInAscii(heap_slice: []const u8, utf: Utf8, utf_range: Range, cs: CaseSensitive) ?usize {
     const end = if (utf_range.end == 0) utf.arr.items.len else utf_range.end;
     const utf_slice = utf.arr.items[utf_range.start..end];
     const needles_len = utf_slice.len;
@@ -1272,9 +1644,16 @@ fn findUtfInAscii(heap_slice: []const u8, utf: Utf8, utf_range: Range) ?usize {
         }
 
         var equals = true;
-        for (heap_slice[i..i + needles_len], utf_slice) |b, cp| {
-            if (cp < 0 or cp != b) {
+        for (heap_slice[i..i + needles_len], utf_slice) |a, b| {
+            if (b < 0) {
                 equals = false;
+            } else if (cs == .yes) {
+                equals = (a == b);
+            } else {
+                const b_u21: u21 = @truncate(@as(u22, @bitCast(b)));
+                equals = (toLowerCp(a) == toLowerCp(b_u21));
+            }
+            if (!equals) {
                 break;
             }
         }
@@ -1288,7 +1667,7 @@ fn findUtfInAscii(heap_slice: []const u8, utf: Utf8, utf_range: Range) ?usize {
     return null;
 }
 
-pub fn find(self: Ctring, needle: Ctring, range: Range) ?usize {
+pub fn find(self: Ctring, needle: Ctring, range: Range, cs: CaseSensitive) ?usize {
     const data = self.data orelse return null;
     const rdata = needle.data orelse return null;
     const start = range.start;
@@ -1300,22 +1679,35 @@ pub fn find(self: Ctring, needle: Ctring, range: Range) ?usize {
         .ascii => |ascii| {
             switch (rdata.*) {
                 .ascii => |rascii| {
-                    return std.mem.indexOf(u8, ascii.items[start..end], rascii.items);
+                    if (cs == .yes) {
+                        if (std.mem.indexOf(u8, ascii.items[start..end], rascii.items)) |pos| {
+                            return start + pos;
+                        }
+                    } else {
+                        if (std.ascii.findIgnoreCase(ascii.items[start..end], rascii.items)) |pos| {
+                            return start + pos;
+                        }
+                    }
                 },
                 .utf8 => |rutf| {
-                    return findUtfInAscii(ascii.items[start..end], rutf, .{});
+                    if (findUtfInAscii(ascii.items[start..end], rutf, .{}, cs)) |pos| {
+                        return start + pos;
+                    }
                 }
             }
         },
         .utf8 => |utf| {
             switch (rdata.*) {
                 .ascii => |rascii| {
-                    const heap_range = Range {.start = start, .end = end};
-                    return utf.findAscii(rascii.items, heap_range);
+                    const r = Range {.start = start, .end = end};
+                    // mtl.debug(@src(), "{}", .{r});
+                    if (utf.findAscii(rascii.items, r, cs)) |pos| {
+                        return pos;
+                    }
                 },
                 .utf8 => |rutf| {
-                    const source_range: Range = .{.start = start, .end = end};
-                    return utf.find(rutf, source_range, null);
+                    const r: Range = .{.start = start, .end = end};
+                    return utf.find(rutf, r, null, cs);
                 }
             }
         }
@@ -1324,7 +1716,7 @@ pub fn find(self: Ctring, needle: Ctring, range: Range) ?usize {
     return null;
 }
 
-pub fn findAscii(self: Ctring, needles:[]const u8, range: Range) ?usize {
+pub fn findAscii(self: Ctring, needles:[]const u8, range: Range, cs: CaseSensitive) ?usize {
     const data = self.data orelse return null;
     const start = range.start;
     const str_len = self.size();
@@ -1335,24 +1727,32 @@ pub fn findAscii(self: Ctring, needles:[]const u8, range: Range) ?usize {
 
     switch (data.*) {
         .ascii => |ascii| {
-            return std.mem.indexOf(u8, ascii.items[start..end], needles);
+            if (cs == .yes) {
+                if (std.mem.indexOf(u8, ascii.items[start..end], needles)) |pos| {
+                    return start + pos;
+                }
+            } else {
+                if (std.ascii.findIgnoreCase(ascii.items[start..end], needles)) |pos| {
+                    return start + pos;
+                }
+            }
         },
         .utf8 => |utf| {
             const real_range = Range {.start = start, .end = end};
-            return utf.findAscii(needles, real_range);
+            return utf.findAscii(needles, real_range, cs);
         }
     }
 
     return null;
 }
 
-pub fn findUtf8(self: Ctring, needles:[]const u8, range: Range) ?usize {
+pub fn findUtf8(self: Ctring, needles:[]const u8, range: Range, cs: CaseSensitive) ?usize {
     var s = Ctring.New(needles) catch return null;
     defer s.deinit();
-    return self.find(s, range);
+    return self.find(s, range, cs);
 }
 
-pub fn findView(self: Ctring, needle: View, range: Range) ?usize {
+pub fn findView(self: Ctring, needle: View, range: Range, cs: CaseSensitive) ?usize {
     const data = self.data orelse return null;
     const rdata = needle.s.data orelse return null;
     const start = range.start;
@@ -1362,11 +1762,15 @@ pub fn findView(self: Ctring, needle: View, range: Range) ?usize {
             switch (rdata.*) {
                 .ascii => |rascii| {
                     const slice = rascii.items[needle.start..needle.end];
-                    return std.mem.indexOf(u8, ascii.items[start..end], slice);
+                    if (cs == .yes) {
+                        return std.mem.indexOf(u8, ascii.items[start..end], slice);
+                    } else {
+                        return std.ascii.findIgnoreCase(ascii.items[start..end], slice);
+                    }
                 },
                 .utf8 => |rutf| {
                     const r: Range = .{.start=needle.start, .end=needle.end};
-                    return findUtfInAscii(ascii.items[start..end], rutf, r);
+                    return findUtfInAscii(ascii.items[start..end], rutf, r, cs);
                 }
             }
         },
@@ -1375,11 +1779,11 @@ pub fn findView(self: Ctring, needle: View, range: Range) ?usize {
                 .ascii => |rascii| {
                     const slice = rascii.items[needle.start..needle.end];
                     const heap_range = Range {.start = start, .end = end};
-                    return utf.findAscii(slice, heap_range);
+                    return utf.findAscii(slice, heap_range, cs);
                 },
                 .utf8 => |rutf| {
                     const source_range: Range = .{.start = start, .end = end};
-                    return utf.find(rutf, source_range, needle.range());
+                    return utf.find(rutf, source_range, needle.range(), cs);
                 }
             }
         }
@@ -1388,12 +1792,8 @@ pub fn findView(self: Ctring, needle: View, range: Range) ?usize {
     return null;
 }
 
-pub fn isEmpty(self: Ctring) bool {
-    return self.size() == 0;
-}
-
-pub fn iterator(self: *Ctring, from: ?usize) CtringIterator {
-    return CtringIterator.New(self, from);
+pub fn indexOfAscii(self: Ctring, input: []const u8, args: Args) ?usize {
+    return self.findAscii(input, .{.start = args.from, .end = self.size()}, args.cs);
 }
 
 inline fn isAscii(self: Ctring) bool {
@@ -1407,12 +1807,28 @@ inline fn isAscii(self: Ctring) bool {
     return false;
 }
 
+pub fn isEmpty(self: Ctring) bool {
+    return self.size() == 0;
+}
+
+pub fn iterator(self: *Ctring, from: ?usize) CtringIterator {
+    return CtringIterator.New(self, from);
+}
+
+pub fn iteratorFrom(self: *const Ctring, from: usize) CtringIterator {
+    return CtringIterator.New(self, from);
+}
+
+pub fn iteratorFromEnd(self: *const Ctring) CtringIterator {
+    return self.iteratorFrom(self.beforeLast());
+}
+
 pub fn last(self: Ctring) usize {
     const sz = self.size();
     return if (sz == 0) 0 else sz - 1;
 }
 
-pub fn lastIndexOf(self: Ctring, needles: Ctring, range: Range) ?usize {
+pub fn lastIndexOf(self: Ctring, needles: Ctring, range: Range, cs: CaseSensitive) ?usize {
     const sz = self.size();
     const end = if (range.end == 0) sz else range.end;
     const rsz = needles.size();
@@ -1431,8 +1847,14 @@ pub fn lastIndexOf(self: Ctring, needles: Ctring, range: Range) ?usize {
                     while (pos > 0) {
                         pos -= 1;
                         const slice1 = ascii.items[pos..pos+rsz];
-                        if (std.mem.eql(u8, slice1, slice2)) {
-                            return pos;
+                        if (cs == .yes) {
+                            if (std.mem.eql(u8, slice1, slice2)) {
+                                return pos;
+                            }
+                        } else {
+                            if (std.ascii.eqlIgnoreCase(slice1, slice2)) {
+                                return pos;
+                            }
                         }
                     }
                     return null;
@@ -1442,7 +1864,7 @@ pub fn lastIndexOf(self: Ctring, needles: Ctring, range: Range) ?usize {
                     while (pos > 0) {
                         pos -= 1;
                         const slice1 = ascii.items[pos..pos+rsz];
-                        if (rutf.findAscii(slice1, rutf_range)) |_| {
+                        if (rutf.findAscii(slice1, rutf_range, cs)) |_| {
                             return pos;
                         }
                     }
@@ -1456,7 +1878,7 @@ pub fn lastIndexOf(self: Ctring, needles: Ctring, range: Range) ?usize {
                     while (pos > 0) {
                         pos -= 1;
                         const r: Range = .{.start=pos, .end=pos+rsz};
-                        if (utf.findAscii(rslice, r)) |_| {
+                        if (utf.findAscii(rslice, r, cs)) |_| {
                             return pos;
                         }
                     }
@@ -1465,7 +1887,7 @@ pub fn lastIndexOf(self: Ctring, needles: Ctring, range: Range) ?usize {
                     while (pos > 0) {
                         pos -= 1;
                         const r: Range = .{.start=pos, .end=pos+rsz};
-                        if (utf.find(rutf, r, null)) |_| {
+                        if (utf.find(rutf, r, null, cs)) |_| {
                             return pos;
                         }
                     }
@@ -1477,7 +1899,7 @@ pub fn lastIndexOf(self: Ctring, needles: Ctring, range: Range) ?usize {
     return null;
 }
 
-pub fn lastIndexOfAscii(self: Ctring, needles: []const u8, range: Range) ?usize {
+pub fn lastIndexOfAscii(self: Ctring, needles: []const u8, range: Range, cs: CaseSensitive) ?usize {
     const sz = self.size();
     const end = if (range.end == 0) sz else range.end;
     const rsz = needles.len;
@@ -1492,8 +1914,14 @@ pub fn lastIndexOfAscii(self: Ctring, needles: []const u8, range: Range) ?usize 
             while (pos > 0) {
                 pos -= 1;
                 const slice = ascii.items[pos..pos+rsz];
-                if (std.mem.eql(u8, slice, needles)) {
-                    return pos;
+                if (cs == .yes) {
+                    if (std.mem.eql(u8, slice, needles)) {
+                        return pos;
+                    }
+                } else {
+                    if (std.ascii.eqlIgnoreCase(slice, needles)) {
+                        return pos;
+                    }
                 }
             }
         },
@@ -1501,7 +1929,7 @@ pub fn lastIndexOfAscii(self: Ctring, needles: []const u8, range: Range) ?usize 
             while (pos > 0) {
                 pos -= 1;
                 const r: Range = .{.start=pos, .end=pos+rsz};
-                if (utf.findAscii(needles, r)) |_| {
+                if (utf.findAscii(needles, r, cs)) |_| {
                     return pos;
                 }
             }
@@ -1511,24 +1939,58 @@ pub fn lastIndexOfAscii(self: Ctring, needles: []const u8, range: Range) ?usize 
     return null;
 }
 
-pub fn lastIndexOfUtf8(self: Ctring, needles: []const u8, range: Range) ?usize {
+pub fn lastIndexOfUtf8(self: Ctring, needles: []const u8, range: Range, cs: CaseSensitive) ?usize {
     var s = Ctring.New(needles) catch return null;
     defer s.deinit();
-    return self.lastIndexOf(s, range);
+    return self.lastIndexOf(s, range, cs);
+}
+
+pub fn matchesAscii(self: Ctring, input: []const u8, args: Args) ?usize {
+    const r = Range {.start = args.from, .end = self.size()};
+    if (self.eqAscii(input, r, args.cs)) {
+        return args.from + input.len;
+    } else {
+        return null;
+    }
+}
+
+pub fn matchesView(self: Ctring, input: View, args: Args) ?usize {
+    const r = Range {.start = args.from, .end = args.from + input.size()};
+    if (self.eqView(input, r, args.cs)) {
+        return args.from + input.size();
+    } else {
+        return null;
+    }
+}
+
+pub fn midIndex(self: Ctring, from_index: usize) !Ctring {
+    return self.clone(.{.start = from_index});
+}
+
+pub fn next(self: *const Ctring, idx: usize) ?Grapheme {
+    return self.at(idx + 1);
 }
 
 /// parseInt tries to parse this string as an integer of type `T` in base `radix`.
 pub fn parseInt(self: Ctring, comptime T: type, radix: u8) !T {
-    var buf = try self.toUtf8(ctring_a);
-    defer buf.deinit(ctring_a);
+    var buf = try self.toBytes(str_alloc, .{});
+    defer buf.deinit(str_alloc);
     return std.fmt.parseInt(T, buf.items, radix);
 }
 
 /// parseFloat tries to parse this string as an floating point number of type `T`.
 pub fn parseFloat(self: Ctring, comptime T: type) !T {
-    var buf = try self.toUtf8(ctring_a);
-    defer buf.deinit(ctring_a);
+    var buf = try self.toUtf8(str_alloc);
+    defer buf.deinit(str_alloc);
     return std.fmt.parseFloat(T, buf.items);
+}
+
+pub fn prev(self: *const Ctring, idx: usize) ?Grapheme {
+    if (idx == 0) {
+        return null;
+    }
+
+    return self.at(idx - 1);
 }
 
 pub fn printStats(self: Ctring, src: std.builtin.SourceLocation) void {
@@ -1539,7 +2001,7 @@ pub fn printStats(self: Ctring, src: std.builtin.SourceLocation) void {
     
     const max: usize = @min(36, self.size());
     var grapheme: ArrayList(Cp) = .empty;
-    defer grapheme.deinit(ctring_a);
+    defer grapheme.deinit(str_alloc);
 
     if (self.size() <= max) {
         mtl.debug(src, "{f} [STATS]:", .{self._(2)});
@@ -1553,23 +2015,23 @@ pub fn printStats(self: Ctring, src: std.builtin.SourceLocation) void {
         const gr = self.at(i) orelse break;
         switch (gr.data) {
             .cps => |cps| {
-                grapheme.appendSlice(ctring_a, cps) catch return;
+                grapheme.appendSlice(str_alloc, cps) catch return;
             },
             .ascii => |byte| {
-                grapheme.append(ctring_a, byte) catch return;
+                grapheme.append(str_alloc, byte) catch return;
             }
         }
-        
+        std.debug.print("{}=", .{i});
         for (grapheme.items, 0..) |cp, n| {
             std.debug.print("{X}", .{cp});
-            if (n < grapheme.items.len-1) {
+            if (n < grapheme.items.len - 1) {
                 std.debug.print("_", .{});
             }
         }
         
         std.debug.print("{f} ", .{gr._(2)});
         grapheme.clearRetainingCapacity();
-        if (i < max-1) {
+        if (i < max - 1) {
             std.debug.print(" ", .{});
         }
     }
@@ -1606,7 +2068,7 @@ pub fn replaceAscii(self: *Ctring, input: []const u8, start: usize, end: usize) 
 
     switch (data.*) {
         .ascii => |*ascii| {
-            try ascii.replaceRange(ctring_a, start, end-start, input);
+            try ascii.replaceRange(str_alloc, start, end-start, input);
         },
         .utf8 => |*utf| {
             try utf.replaceAscii(input, start, end);
@@ -1643,13 +2105,13 @@ pub fn size(self: Ctring) usize {
     return count;
 }
 
-pub fn switchToUtf(self: *Ctring) !void {
+fn switchToUtf(self: *Ctring) !void {
     const data = try self.dataMut();
     var utf8: Utf8 = .{};
     switch (data.*) {
         .ascii => |*ascii| {
             try utf8.addAscii(ascii.items);
-            ascii.deinit(ctring_a);
+            ascii.deinit(str_alloc);
         },
         .utf8 => return,
     }
@@ -1657,26 +2119,27 @@ pub fn switchToUtf(self: *Ctring) !void {
     data.* = Data {.utf8 = utf8};
 }
 
-pub fn startsWith(self: Ctring, needles: Ctring) bool {
+pub fn startsWith(self: Ctring, needles: Ctring, cs: CaseSensitive) bool {
     if (needles.size() > self.size()) {
         return false;
     }
 
-    return self.find(needles, .{.start=0, .end=needles.size()}) != null;
+    return self.find(needles, .{.start=0, .end=needles.size()}, cs) != null;
 }
 
-pub fn startsWithAscii(self: Ctring, needles: []const u8) bool {
+pub fn startsWithAscii(self: Ctring, needles: []const u8, cs: CaseSensitive) bool {
     if (needles.len > self.size()) {
         return false;
     }
 
-    return self.findAscii(needles, .{.start=0, .end=needles.len}) != null;
+    return self.findAscii(needles, .{.start=0, .end=needles.len}, cs) != null;
 }
 
-pub fn startsWithUtf8(self: Ctring, needles: []const u8) bool {
+pub fn startsWithUtf8(self: Ctring, needles: []const u8, cs: CaseSensitive) bool {
     var s = Ctring.New(needles) catch return false;
     defer s.deinit();
-    return self.find(s, .{.start=0, .end=s.size()}) != null;
+
+    return self.find(s, .{.start=0, .end=s.size()}, cs) != null;
 }
 
 pub fn toBytes(self: Ctring, a: Allocator, range: Range) !ArrayList(u8) {
@@ -1685,7 +2148,7 @@ pub fn toBytes(self: Ctring, a: Allocator, range: Range) !ArrayList(u8) {
         .ascii => |*ascii| {
             const end = if (range.end == 0) ascii.items.len else range.end;
             var ret: ArrayList(u8) = .empty;
-            try ret.appendSlice(ctring_a, ascii.items[range.start..end]);
+            try ret.appendSlice(str_alloc, ascii.items[range.start..end]);
             // mtl.debug(@src(), "here (ascii)", .{});
             return ret;
         },
@@ -1699,12 +2162,24 @@ pub fn toBytes(self: Ctring, a: Allocator, range: Range) !ArrayList(u8) {
     return .empty;
 }
 
+inline fn toLowerCp(cp: u21) Cp {
+    return LetterCasing.toLower(cp);
+}
+
+inline fn toUpperCp(cp: u21) Cp {
+    return LetterCasing.toUpper(cp);
+}
+
 pub fn toLower(self: *Ctring) void {
     self.changeCase(.toLower);
 }
 
 pub fn toUpper(self: *Ctring) void {
     self.changeCase(.toUpper);
+}
+
+pub fn toString(self: Ctring) !Ctring {
+    return self.clone(.{});
 }
 
 pub fn trim(self: *Ctring) void {
@@ -1726,7 +2201,7 @@ fn trimArrayLeft(T: type, arr: *ArrayList(T)) void {
 
     if (drop > 0) {
         const new_items: []const T = &[_]T{};
-        arr.replaceRange(ctring_a, 0, drop, new_items) catch {};
+        arr.replaceRange(str_alloc, 0, drop, new_items) catch {};
     }
 }
 
@@ -1745,7 +2220,7 @@ fn trimArrayRight(T: type, arr: *ArrayList(T)) void {
     }
 
     if (drop_from < arr.items.len) {
-        arr.shrinkAndFree(ctring_a, drop_from);
+        arr.shrinkAndFree(str_alloc, drop_from);
     }
 }
 
@@ -1780,7 +2255,7 @@ pub fn usedMemory(self: Ctring) usize {
         .utf8 => |*utf8| {
             var count = utf8.arr.items.len * 3; // Cp = 3 bytes
             if (utf8.dict) |dict| {
-                var iter = dict.iterator();
+                var iter = dict.hash.iterator();
                 while (iter.next()) |entry| {
                     count += 3; // sizeof(Cp)
                     const rc = entry.value_ptr.*;
@@ -1818,17 +2293,25 @@ fn utf8_to_bytes(a: Allocator, utf8: *Utf8, start: usize, end: usize) !ArrayList
 
 fn cps_to_bytes(cps: ConstCpSlice) !ArrayList(u8) {
     var buf: ArrayList(u8) = .empty;
-    errdefer buf.deinit(ctring_a);
+    errdefer buf.deinit(str_alloc);
     var tmp: [4]u8 = undefined;
     for (cps) |cp| {
         if (cp > 0) {
             const c: u21 = @intCast(cp);
             const len = try unicode.utf8Encode(c, &tmp);
-            try buf.appendSlice(ctring_a, tmp[0..len]);
+            try buf.appendSlice(str_alloc, tmp[0..len]);
         }
     }
 
     return buf;
+}
+
+pub fn leftView(self: *const Ctring, from: usize) View {
+    return self.view(0, from);
+}
+
+pub fn midView(self: *const Ctring, from_index: usize) View {
+    return self.view(from_index, self.size());
 }
 
 pub fn view(self: *const Ctring, start: usize, end: usize) View {
@@ -1860,8 +2343,8 @@ pub fn printBytes(buf: []const u8, writer: *std.Io.Writer, context: i32) !void {
 }
 
 fn analyze(fullpath: []const u8) !void {
-    var arr = try io.readFileUtf8(ctring_a, fullpath);
-    defer arr.deinit(ctring_a);
+    var arr = try mio.readFileUtf8(str_alloc, fullpath);
+    defer arr.deinit(str_alloc);
     var s = try Ctring.New(arr.items);
     defer s.deinit();
     s.printStats(@src());
@@ -1869,14 +2352,16 @@ fn analyze(fullpath: []const u8) !void {
 
 // Don't change this string, many tests depend on it:
 const JoseBytes = "Jos\u{65}\u{301} se fu\u{65}\u{301} a Sevilla sin pararse";
+const skip_all = false;
 
 test "Equals, Iteration" {
-    if (false) {
+    if (skip_all or false) {
         return error.SkipZigTest;
     }
     // const io = std.testing.io;
     // _ = &io;
     const alloc = std.testing.allocator;
+    Ctring.Init(alloc);
     {
         var top = try Ctring.New("🧑‍🌾 橋 5b");
         defer top.deinit();
@@ -1884,39 +2369,39 @@ test "Equals, Iteration" {
 
         {
             var v = top.view(0, 3);
-            try expect(v.eqUtf8("🧑‍🌾 橋"));
+            try expect(v.eqUtf8("🧑‍🌾 橋", .yes));
             v.setView(4, 6);
-            try expect(v.eqAscii("5b"));
+            try expect(v.eqAscii("5b", .yes));
 
             v.setView(0, 6);
-            try expect(v.startsWith(top));
-            try expect(v.startsWithUtf8("🧑‍🌾 橋"));
+            try expect(v.startsWith(top, .yes));
+            try expect(v.startsWithUtf8("🧑‍🌾 橋", .yes));
             
             v.setView(3, 6);
-            try expect(v.startsWithAscii(" 5"));
+            try expect(v.startsWithAscii(" 5", .yes));
 
             v.setView(0, 6);
             var end = try Ctring.Ascii("5b");
             defer end.deinit();
-            try expect(v.endsWith(end));
+            try expect(v.endsWith(end, .yes));
 
             var end2 = try Ctring.New("橋 5b");
             defer end2.deinit();
-            try expect(v.endsWith(end2));
+            try expect(v.endsWith(end2, .yes));
 
-            try expect(v.endsWithAscii("5b"));
-            try expect(v.endsWithUtf8("橋 5b"));
+            try expect(v.endsWithAscii("5b", .yes));
+            try expect(v.endsWithUtf8("橋 5b", .yes));
         }
 
         {
-            try expect(top.startsWithUtf8("🧑‍🌾 "));
+            try expect(top.startsWithUtf8("🧑‍🌾 ", .yes));
             var s = try Ctring.New("🧑‍🌾 ");
             defer s.deinit();
-            try expect(top.startsWith(s));
-            try expect(top.endsWithUtf8("橋 5b"));
+            try expect(top.startsWith(s, .yes));
+            try expect(top.endsWithUtf8("橋 5b", .yes));
             var end = try Ctring.New("橋 5b");
             defer end.deinit();
-            try expect(top.endsWith(end));
+            try expect(top.endsWith(end, .yes));
         }
         
         if (true) {
@@ -1953,17 +2438,17 @@ test "Equals, Iteration" {
         if (true) {
             var abc = try Ctring.New("abc");
             defer abc.deinit();
-            try expect(abc.eqAscii("abc", .{}));
+            try expect(abc.eqAscii("abc", .{}, .yes));
 
             var def = try Ctring.Ascii("def");
             defer def.deinit();
-            try expect(def.eqAscii("def", .{}));
-            try expect(def.startsWithAscii("de"));
-            try expect(def.startsWithUtf8("de"));
+            try expect(def.eqAscii("def", .{}, .yes));
+            try expect(def.startsWithAscii("de", .yes));
+            try expect(def.startsWithUtf8("de", .yes));
             var de = try Ctring.New("de");
             defer de.deinit();
-            try expect(def.startsWith(de));
-            try expect(def.endsWithAscii("ef"));
+            try expect(def.startsWith(de, .yes));
+            try expect(def.endsWithAscii("ef", .yes));
 
         }
 
@@ -1973,11 +2458,11 @@ test "Equals, Iteration" {
             var cloned = try thai.clone(.{.start = 2, .end = 3});
             defer cloned.deinit();
             const my_view = thai.view(2, 3);
-            try expect(cloned.eqView(my_view));
-            try expect(thai.eqUtf8("“मनीष”", .{}));
+            try expect(cloned.eqView(my_view, .{}, .yes));
+            try expect(thai.eqUtf8("“मनीष”", .{}, .yes));
             var converted = try my_view.toString();
             defer converted.deinit();
-            try expect(converted.eqUtf8("नी", .{}));
+            try expect(converted.eqUtf8("नी", .{}, .yes));
             var arr = try my_view.toBytes(alloc);
             defer arr.deinit(alloc);
             try expect(std.mem.eql(u8, arr.items, "नी"));
@@ -1994,13 +2479,13 @@ test "Equals, Iteration" {
 }
 
 test "Find" {
-    if (false) {
+    if (skip_all or false) {
         return error.SkipZigTest;
     }
 
     var top = try Ctring.New("🧑‍🌾 .橋 .5b.橋");
     defer top.deinit();
-    {
+    if (true) {
         var ascii = try Ctring.Ascii("Hello");
         defer ascii.deinit();
         ascii.toUpper();
@@ -2008,97 +2493,99 @@ test "Find" {
         
         var needles = try Ctring.New("lo");
         defer needles.deinit();
-        try expect(ascii.find(needles, .{}) == 3);
-        try expect(ascii.find(needles, .{.end=ascii.afterLast()}) == 3);
+        try expect(ascii.find(needles, .{}, .yes) == 3);
+        try expect(ascii.find(needles, .{.end=ascii.afterLast()}, .yes) == 3);
 
         const v = top.view(0, top.size());
-        try expect(v.findAscii(".", null) == 2);
-        try expect(v.findAscii(".", 3) == 5);
-        try expect(v.findUtf8("橋", null) == 3);
-        try expect(v.findUtf8(".橋", null) == 2);
-        try expect(v.findUtf8("橋", 4) == 9);
-        try expect(v.findUtf8(".橋", 3) == 8);
+        try expect(v.findAscii(".", null, .yes) == 2);
+        const found_at = v.findAscii(".", 3, .yes);
+        // mtl.debug(@src(), "found at: {?}", .{found_at});
+        try expect(found_at == 5);
+        try expect(v.findUtf8("橋", null, .yes) == 3);
+        try expect(v.findUtf8(".橋", null, .yes) == 2);
+        try expect(v.findUtf8("橋", 4, .yes) == 9);
+        try expect(v.findUtf8(".橋", 3, .yes) == 8);
     }
 
-    {
+    if (true) {
         var utf = try Ctring.New(JoseBytes);
         defer utf.deinit();
 
-        try expect(utf.findUtf8("\u{65}\u{301}", .{}) == 3);
-        try expect(utf.findUtf8("\u{65}\u{301}", .{.start=4}) == 10);
-        try expect(utf.findAscii("se", .{}) == 5);
-        try expect(utf.findAscii("se", .{.start=10}) == 31);
+        try expect(utf.findUtf8("\u{65}\u{301}", .{}, .yes) == 3);
+        try expect(utf.findUtf8("\u{65}\u{301}", .{.start=4}, .yes) == 10);
+        try expect(utf.findAscii("se", .{}, .yes) == 5);
+        try expect(utf.findAscii("se", .{.start=10}, .yes) == 31);
         var my_view = utf.view(31, 33);
-        try expect(utf.findView(my_view, .{.start=10}) == 31);
+        try expect(utf.findView(my_view, .{.start=10}, .yes) == 31);
         my_view.setView(10, 12);
-        try expect(utf.findView(my_view, .{}) == 3);
+        try expect(utf.findView(my_view, .{}, .yes) == 3);
     }
 
-    { // lastIndexOf
+    if (true) { // lastIndexOf
         {
             var suf = try Ctring.New(".");
             defer suf.deinit();
-            const idx = top.lastIndexOf(suf, .{});
+            const idx = top.lastIndexOf(suf, .{}, .yes);
             try expect(idx == 8);
-            try expect(top.find(suf, .{}) == 2);
-            try expect(top.lastIndexOfAscii(".5b", .{}) == 5);
+            try expect(top.find(suf, .{}, .yes) == 2);
+            try expect(top.lastIndexOfAscii(".5b", .{}, .yes) == 5);
         }
         {
             var suf = try Ctring.Ascii(".");
             defer suf.deinit();
-            const idx = top.lastIndexOf(suf, .{});
+            const idx = top.lastIndexOf(suf, .{}, .yes);
             try expect(idx == 8);
         }
         {
             var suf = try Ctring.New("橋");
             defer suf.deinit();
-            const idx = top.lastIndexOf(suf, .{});
+            const idx = top.lastIndexOf(suf, .{}, .yes);
             try expect(idx == 9);
         }
 
         {
             var suf = try Ctring.New(".橋");
             defer suf.deinit();
-            try expect(top.lastIndexOf(suf, .{}) == 8);
-            try expect(top.find(suf, .{}) == 2);
+            try expect(top.lastIndexOf(suf, .{}, .yes) == 8);
+            try expect(top.find(suf, .{}, .yes) == 2);
         }
 
         { // too long
             var needle = try Ctring.New("lkajsdfkjlasjfsdfsdf");
             defer needle.deinit();
-            try expect(top.lastIndexOf(needle, .{}) == null);
+            try expect(top.lastIndexOf(needle, .{}, .yes) == null);
         }
 
         const v = top.view(0, top.size());
         {
-            try expect(v.lastIndexOfUtf8("🧑‍🌾") == 0);
-            try expect(v.lastIndexOfUtf8(".橋") == v.size()-2);
-            try expect(v.lastIndexOfAscii(".") == v.size()-2);
+            try expect(v.lastIndexOfUtf8("🧑‍🌾", .yes) == 0);
+            try expect(v.lastIndexOfUtf8(".橋", .yes) == v.size() - 2);
+            try expect(v.lastIndexOfAscii(".", .yes) == v.size() - 2);
             var s = try Ctring.New(".5b");
             defer s.deinit();
-            try expect(v.lastIndexOf(s) == 5);
+            try expect(v.lastIndexOf(s, .yes) == 5);
         }
     }
 
     if (true) { // trim view
         var v = top.view(0, 2);
-        try expect(v.eqUtf8("🧑‍🌾 "));
+        try expect(v.eqUtf8("🧑‍🌾 ", .yes));
         // mtl.debug(@src(), "before:{f}", .{v._(2)});
         v.trimRight();
         // mtl.debug(@src(), "after:{f}", .{v._(2)});
-        try expect(v.eqUtf8("🧑‍🌾"));
+        try expect(v.eqUtf8("🧑‍🌾", .yes));
 
         
         v = top.view(1, 2);
         // mtl.debug(@src(), "before:{f}, {}:{}", .{v._(2), v.start, v.end});
         v.trimRight();
         // mtl.debug(@src(), "after:{f}, {}:{}", .{v._(2), v.start, v.end});
-        try expect(v.eqUtf8(""));
+        try expect(v.eqUtf8("", .yes));
     }
 }
 
 test "Split" {
-    if (false) {
+    if (skip_all or false) {
         return error.SkipZigTest;
     }
 
@@ -2107,26 +2594,31 @@ test "Split" {
     // top.printStats(@src());
     // mtl.debug(@src(), "{f}", .{top._(2)});
 
-    const top_view = top.view(0, top.size());
+    const top_view = top.asView();
+    // mtl.debug(@src(), "{f}", .{top_view._(2)});
     {
         var sep = try Ctring.Ascii(" ");
         defer sep.deinit();
         var arr = try top_view.split(sep, true);
-        defer arr.deinit(ctring_a);
+        defer arr.deinit(str_alloc);
         const correct = [_][]const u8{"Jos\u{65}\u{301}", "se", "fu\u{65}\u{301}",
         "a", "Sevilla", "sin", "pararse"};
+        // for (arr.items) |a| {
+        //     mtl.debug(@src(), "{f} [{}-{}]", .{a._(2), a.start, a.end});
+        // }
         for (arr.items, correct) |a, b| {
-            try expect(a.eqUtf8(b));
+            // mtl.debug(@src(), "\"{f}\" vs \"{s}\"", .{a._(2), b});
+            try expect(a.eqUtf8(b, .yes));
         }
     }
 
     {
         var arr = try top_view.splitAscii(" ", true);
-        defer arr.deinit(ctring_a);
+        defer arr.deinit(str_alloc);
         const correct = [_][]const u8{"Jos\u{65}\u{301}", "se", "fu\u{65}\u{301}",
         "a", "Sevilla", "sin", "pararse"};
         for (arr.items, correct) |a, b| {
-            try expect(a.eqUtf8(b));
+            try expect(a.eqUtf8(b, .yes));
         }
     }
 
@@ -2136,23 +2628,23 @@ test "Split" {
         const rootv = root.view(0, root.size());
         {
             var arr = try rootv.splitAscii(" ", true);
-            defer arr.deinit(ctring_a);
+            defer arr.deinit(str_alloc);
 
             const correct = [_][]const u8{"Hello,", "", "world!", "Again!"};
             for (arr.items, correct) |a, b| {
                 // mtl.debug(@src(), "{f} vs \"{s}\"", .{a._(2), b});
-                try expect(a.eqAscii(b));
+                try expect(a.eqAscii(b, .yes));
             }
         }
 
         {
             var arr = try rootv.splitAscii(" ", false);
-            defer arr.deinit(ctring_a);
+            defer arr.deinit(str_alloc);
 
             const correct = [_][]const u8{"Hello,", "world!", "Again!"};
             for (arr.items, correct) |a, b| {
                 // mtl.debug(@src(), "{f} vs \"{s}\"", .{a._(2), b});
-                try expect(a.eqAscii(b));
+                try expect(a.eqAscii(b, .yes));
             }
         }
     }
@@ -2160,13 +2652,16 @@ test "Split" {
 }
 
 test "Replace" {
+    if (skip_all or false) {
+        return error.SkipZigTest;
+    }
     const initial = "🧑‍🌾 .橋 .5b.橋";
     {
         var top = try Ctring.New(initial);
         defer top.deinit();
 
         try top.replaceUtf8("H", 2, 4);
-        try expect(top.eqUtf8("🧑‍🌾 H .5b.橋", .{}));
+        try expect(top.eqUtf8("🧑‍🌾 H .5b.橋", .{}, .yes));
     }
 
     {
@@ -2174,10 +2669,10 @@ test "Replace" {
         defer top.deinit();
 
         try top.replaceAscii("H", 2, 4);
-        try expect(top.eqUtf8("🧑‍🌾 H .5b.橋", .{}));
+        try expect(top.eqUtf8("🧑‍🌾 H .5b.橋", .{}, .yes));
 
         try top.replaceAscii("", 2, 4);
-        try expect(top.eqUtf8("🧑‍🌾 .5b.橋", .{}));
+        try expect(top.eqUtf8("🧑‍🌾 .5b.橋", .{}, .yes));
     }
 
     {
@@ -2187,7 +2682,45 @@ test "Replace" {
         var s = try Ctring.New("H");
         defer s.deinit();
         try top.replace(s, 2, 4);
-        try expect(top.eqUtf8("🧑‍🌾 H .5b.橋", .{}));
+        try expect(top.eqUtf8("🧑‍🌾 H .5b.橋", .{}, .yes));
+    }
+
+    { // test clear(..)
+        {
+            var s = try Ctring.Ascii("Hello");
+            defer s.deinit();
+            s.clear(.yes);
+            try expect(s.isEmpty());
+            try s.addAscii("Hello");
+            try expect(s.eqAscii("Hello", .{}, .yes));
+        }
+
+        {
+            var s = try Ctring.Ascii("Hello");
+            defer s.deinit();
+            s.clear(.no);
+            try expect(s.isEmpty());
+            try s.addAscii("Hello");
+            try expect(s.eqAscii("Hello", .{}, .yes));
+        }
+
+        {
+            var s = try Ctring.New("Jos\u{65}\u{301}");
+            defer s.deinit();
+            s.clear(.yes);
+            try expect(s.isEmpty());
+            try s.addAscii("Hello");
+            try expect(s.eqAscii("Hello", .{}, .yes));
+        }
+
+        {
+            var s = try Ctring.New("Jos\u{65}\u{301}");
+            defer s.deinit();
+            s.clear(.no);
+            try expect(s.isEmpty());
+            try s.addAscii("Hello");
+            try expect(s.eqAscii("Hello", .{}, .yes));
+        }
     }
 
     if (false) {
@@ -2198,6 +2731,4 @@ test "Replace" {
         defer s2.deinit();
         mtl.debug(@src(), "Count: {} {f}", .{s2.size(), s2._(2)});
     }
-
-
 }

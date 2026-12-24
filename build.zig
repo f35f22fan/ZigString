@@ -29,18 +29,6 @@ pub fn build(b: *std.Build) void {
     // const installAssembly = b.addInstallBinFile(exe.getEmittedAsm(), "assembly.s");
     // b.getInstallStep().dependOn(&installAssembly.step);
 
-     // Module
-    _ = b.addModule("zigstring", .{
-        .root_source_file = b.path("src/String.zig"),
-        .imports = &.{
-            .{ .name = "Graphemes", .module = zg.module("Graphemes") },
-            .{ .name = "code_point", .module = zg.module("code_point") },
-            .{ .name = "Normalize", .module = zg.module("Normalize") },
-            .{ .name = "CaseFolding", .module = zg.module("CaseFolding") },
-            .{ .name = "LetterCasing", .module = zg.module("LetterCasing") },
-        },
-    });
-
     // This declares intent for the executable to be installed into the
     // standard location when the user invokes the "install" step (the default
     // step when running `zig build`).
@@ -60,20 +48,21 @@ pub fn build(b: *std.Build) void {
 
     // This allows the user to pass arguments to the application in the build
     // command itself, like this: `zig build run -- arg1 arg2 etc`
-    if (b.args) |args| {
-        run_cmd.addArgs(args);
-    }
+    // if (b.args) |args| {
+    //     run_cmd.addArgs(args);
+    // }
+
+    // run_cmd.addPassthruArgs();
 
     const run_step = b.step("run", "Run the app");
     run_step.dependOn(&run_cmd.step);
 
-    AddNewTest(b, target, optimize, zg, "src/test_default.zig", "test", "Run Default Test");
-    AddNewTest(b, target, optimize, zg, "src/test_speed.zig", "test_speed", "Test Speed");
-    AddNewTest(b, target, optimize, zg, "src/test_irl.zig", "test_irl", "Test IRL");
+    AddNewTest(b, target, optimize, zg, "src/main.zig", "test", "main.zig Test");
+    AddNewTest(b, target, optimize, zg, "src/test_irl.zig", "test_irl", "Translation Test");
     AddNewTest(b, target, optimize, zg, "src/test_zip.zig", "test_zip", "Test Zip");
     AddNewTest(b, target, optimize, zg, "src/Regex.zig", "test_regex", "Test Regex");
-
     AddNewTest(b, target, optimize, zg, "src/Ctring.zig", "test_ctring", "Test Ctring");
+    AddNewTest(b, target, optimize, zg, "src/test_speed.zig", "test_speed", "Test Speed");
 }
 
 fn addZgImport(target: anytype, zg: *std.Build.Dependency) void {
@@ -92,16 +81,17 @@ zg: *std.Build.Dependency, path: []const u8, name: []const u8, description: []co
             .root_source_file = b.path(path),
             .target = target,
             .optimize = optimize,
+            .link_libc = false,
         }),
     });
-    // new_test.linkLibC();
     addZgImport(new_test, zg);
     const test_run = b.addRunArtifact(new_test);
 
-    if (b.args) |args| {
-        _ = &args;
-        // test_run.addArgs(args);
-    }
+    // if (b.args) |args| {
+    //     _ = &args;
+    //     // test_run.addArgs(args);
+    // }
+    // test_run.addPassthruArgs();
 
     const test_step = b.step(name, description);
     test_step.dependOn(&test_run.step);

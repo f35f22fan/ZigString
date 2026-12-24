@@ -28,7 +28,8 @@ test "Desktop File" {
     const alloc = std.testing.allocator;
     Ctring.Init(alloc);
 
-    var chromium = try DesktopFile.NewCstr(alloc, "/usr/share/applications/chromium-browser.desktop");
+    var chromium = try DesktopFile.NewCstr(alloc, std.testing.io,
+        "/usr/share/applications/chromium-browser.desktop");
     defer chromium.deinit();
 
     if (chromium.getName(null)) |value| {
@@ -81,28 +82,31 @@ inline fn getTime() i128 {
     return std.time.microTimestamp();
 }
 
-pub fn buildAHref(alloc: Allocator, numbers_str: *View, session_num: Ctring) !Ctring {
+pub fn buildAHref(gpa: Allocator, numbers_view: *View, session_num: Ctring, question_number: *Ctring) !Ctring {
     // Generates: <a class="anchor" id="1_0" href="#1_0">1.0</a>
-    numbers_str.moveBy(2, .Left); // 2 is length of "__"
     var nums: ArrayList(Ctring) = .empty;
     defer {
         for (nums.items) |*item| {
             item.deinit();
         }
-        nums.deinit(alloc);
+        nums.deinit(gpa);
     }
     var has_both = false;
-    if (numbers_str.findAscii(".", null)) |idx| {
+    numbers_view.moveBy(2, .Left); // 2 is length of "__"
+    if (numbers_view.findAscii(".", null, .yes)) |idx| {
         has_both = true;
-        const pair = try numbers_str.splitPairAt(idx, 1);
-        try nums.append(alloc, try pair[0].toString());
-        try nums.append(alloc, try pair[1].toString());
+        const pair = try numbers_view.splitPairAt(idx, 1);
+        // mtl.debug(@src(), "0:{f}, 1:{f}", .{pair[0], pair[1]});
+        try nums.append(gpa, try pair[0].toString());
+        try question_number.addView(pair[1]);
+        try nums.append(gpa, try question_number.toString());
     } else {
-        try nums.append(alloc, session_num);
-        try nums.append(alloc, try numbers_str.toString());
+        try nums.append(gpa, try session_num.clone(.{}));
+        try question_number.addView(numbers_view.*);
+        try nums.append(gpa, try question_number.toString());
     }
 
-    var a_href = try Ctring.Ascii("<a class=\"anchor\" id=\"");
+    var a_href = try Ctring.New("<a class=\"anchor\" id=\"");
     var sub = try nums.items[0].clone(.{});
     defer sub.deinit();
     try sub.addChar('_');
@@ -112,7 +116,7 @@ pub fn buildAHref(alloc: Allocator, numbers_str: *View, session_num: Ctring) !Ct
     try a_href.add(sub);
     try a_href.addAscii("\">");
     if (has_both) {
-        try a_href.addView(numbers_str.*);
+        try a_href.addView(numbers_view.*);
     } else {
         try a_href.add(nums.items[0]);
         try a_href.addChar('.');
@@ -123,14 +127,28 @@ pub fn buildAHref(alloc: Allocator, numbers_str: *View, session_num: Ctring) !Ct
     return a_href;
 }
 
-const Speaking = enum {
+const Speaker = enum {
     Ra,
-    Questioner,
+    Don,
     Jim,
 };
 
 const tloo_path = "/dev/tloo/";
-const all_sessions = "<div class=session><a href=\"index.html\">Все сеансы</a></div>";
+const all_sessions = "<br><div class=session><a href=\"index.html\">Список сеансов</a></div>";
+
+fn addSection(all: *Ctring, session_num: View, question_num: Ctring, q: Ctring, a: Ctring, notes: Ctring) !void {
+    try all.addAscii("\n==========\n");
+    const sep = "----\n";
+    try all.addView(session_num);
+    try all.addAscii(sep);
+    try all.add(question_num);
+    try all.addAscii(sep);
+    try all.add(q);
+    try all.addAscii(sep);
+    try all.add(a);
+    try all.addAscii(sep);
+    try all.add(notes);
+}
 
 fn replace(line: *const View, offset: usize, bytes: []const u8) !Ctring {
     var ret = try Ctring.New(bytes);
@@ -139,28 +157,28 @@ fn replace(line: *const View, offset: usize, bytes: []const u8) !Ctring {
     return ret;
 }
 
-fn addEng(to: *Ctring, line: *View, speaking: ?Speaking) !?Speaking {
+fn addEng(to: *Ctring, line: *View, speaker: ?Speaker) !?Speaker {
     line.trimLeft(); // in case between "-en-" and "RA" there's a space
-    var ret_speaking: ?Speaking = speaking;
+    var ret_speaking: ?Speaker = speaker;
     var added = false;
-    if (speaking == null) {
+    if (speaker == null) {
         const ra = "RA";
         const q = "QUESTIONER";
         const jim = "JIM";
         // mtl.debug(@src(), "line: \"{f}\": {}-{}", .{line._(2), line.start, line.end});
-        if (line.startsWithAscii(ra)) {
+        if (line.startsWithAscii(ra, .yes)) {
             added = true;
             ret_speaking = .Ra;
             var sr = try replace(line, ra.len, "<span class=ra_en>RA:</span>");
             defer sr.deinit();
             try to.add(sr);
-        } else if (line.startsWithAscii(q)) {
+        } else if (line.startsWithAscii(q, .yes)) {
             added = true;
-            ret_speaking = .Questioner;
+            ret_speaking = .Don;
             var sr = try replace(line, q.len, "<span class=qa_en>QUESTIONER:</span>");
             defer sr.deinit();
             try to.add(sr);
-        } else if (line.startsWithAscii(jim)) {
+        } else if (line.startsWithAscii(jim, .yes)) {
             added = true;
             ret_speaking = .Jim;
             var sr = try replace(line, jim.len, "<span class=qa_en>JIM:</span>");
@@ -176,56 +194,91 @@ fn addEng(to: *Ctring, line: *View, speaking: ?Speaking) !?Speaking {
     return ret_speaking;
 }
 
-fn addRus(to: *Ctring, line: View, speaking: ?Speaking) !void {
-    var ru = Ctring.Empty();
-    defer ru.deinit();
-    if (speaking) |s| switch(s) {
+fn addRus(to: *Ctring, line: *View, speaker: ?Speaker) !void {
+    line.trimLeft();
+    var text = Ctring.Empty();
+    defer text.deinit();
+    if (speaker) |s| switch(s) {
         .Ra => {
-            try ru.addUtf8("<span class=ra_ru>Ра:</span>");
+            try text.addUtf8("<span class=ra_ru>Ра:</span>");
         },
-        .Questioner => {
-            try ru.addUtf8("<span class=qa_ru>Собеседник:</span>");
+        .Don => {
+            try text.addUtf8("<span class=qa_ru>Собеседник:</span>");
         },
         .Jim => {
-            try ru.addUtf8("<span class=qa_ru>Джим:</span>");
+            try text.addUtf8("<span class=qa_ru>Джим:</span>");
         },
     };
 
-    try ru.addView(line);
-    try to.add(ru);
+    try text.addView(line.*);
+    try to.add(text);
 }
 
 test "Translate En to Ru" {
     if (false)
         return error.SkipZigTest;
 
-    const alloc = std.testing.allocator;
+    const gpa = std.testing.allocator; 
     const io = std.testing.io;
     const env = std.testing.environ;
+    try RunApp(gpa, io, env);
+}
 
+pub fn RunApp(gpa: Allocator, io: std.Io, env: std.process.Environ) !void {
+    Ctring.Init(gpa);
+    
     var subpath = try Ctring.Ascii("/dev/tloo/raw/");
     defer subpath.deinit();
     
-    var dirpath = try mio.getHome2(alloc, env, subpath);
-    defer dirpath.deinit();
-    // mtl.debug(@src(), "{f}", .{dirpath._(2)});
+    var dirpath = try mio.getHome2(gpa, env, subpath);
+    defer dirpath.deinit(); 
+    
+    const spr_subpath = try Ctring.New("/spreadsheet.txt");
+    defer spr_subpath.deinit();
+    const spreadsheet_path: Ctring = try mio.getHome2(gpa, env, spr_subpath);
+    defer spreadsheet_path.deinit();
+    const format: ?Ctring = null;//spreadsheet_path;
 
-    var dir = try mio.openDir2(alloc, io, dirpath);
+    var dir = try mio.openDir2(gpa, io, dirpath);
     defer dir.close(io);
 
-    const only_last = true;
-    var last_filename: ?Ctring = null;
+    const Work = enum { 
+        OnlyLast,
+        OneSpecific,
+        All,
+    };
+    const work = if (format != null) Work.All else Work.OneSpecific;
+    var last_filename: ?*Ctring = null;
 
-    if (false) {
-        var name = try Ctring.Ascii("session_46.txt");
+    if (work == .OneSpecific) {
+        var name = try Ctring.Ascii("session_32.txt");
         defer name.deinit();
-        return Translate(alloc, dirpath, name, env);
+        return Translate(gpa, io, format, dirpath, name, env);
     }
 
     var file_numbers: ArrayList(isize) = .empty;
+    defer file_numbers.deinit(gpa);
+    
+    const Map = std.AutoArrayHashMapUnmanaged(isize, Ctring);
+    const SortByValue = struct {
+        map: *const Map,
+
+        pub fn lessThan(ctx: @This(), a_index: usize, b_index: usize) bool {
+            const keys = ctx.map.keys();
+            return keys[a_index] < keys[b_index];
+        }
+    };
+    var map: Map = .empty;
     defer {
-        file_numbers.deinit(alloc);
+        var it = map.iterator();
+        while (it.next()) |entry| {
+           const fname = entry.value_ptr.*;
+           fname.deinit();
+        }
+        map.deinit(gpa);
     }
+
+
     var greatest: ?isize = null;
     var dir_iter = dir.iterate();
     while (try dir_iter.next(io)) |entry| {
@@ -234,40 +287,48 @@ test "Translate En to Ru" {
         
         const num_view = GetSessionNumber(&current_fname) orelse continue;
         const num = num_view.parseInt(isize, 10) catch continue;
-        try file_numbers.append(alloc, num);
+        try file_numbers.append(gpa, num);
 
-        if (only_last) {
+        if (work == .OnlyLast) {
             if (greatest) |gr| {
                 if (num > gr) {
                     if (last_filename) |*ln| {
                         ln.deinit();
                     }
-                    last_filename = try current_fname.clone(.{});
-                    greatest = num;    
+                    last_filename = try current_fname.toString();
+                    greatest = num;
                 }
             } else {
                 if (last_filename) |*ln| {
                     ln.deinit();
                 }
-                last_filename = try current_fname.clone(.{});
+                last_filename = try current_fname.toString();
                 greatest = num;
             }
         } else {
-            try Translate(alloc, dirpath, current_fname, env);
+            try map.put(gpa, num, try current_fname.toString());
+            // try Translate(gpa, io, format, dirpath, current_fname, env);
         }
     }
 
-    if (last_filename) |*fname| {
-        try Translate(alloc,io, dirpath, fname.*, env);
+    if (last_filename) |fname| {
+        try Translate(gpa, io, format, dirpath, fname.*, env);
         fname.deinit();
     }
 
+    map.sort(SortByValue{ .map = &map });
+    var it = map.iterator();
+    while (it.next()) |entry| {
+        const fname = entry.value_ptr.*;
+        try Translate(gpa, io, format, dirpath, fname, env);
+    }
+
+
     std.mem.sort(isize, file_numbers.items, {}, std.sort.asc(isize));
-    try CreateHtmlIndex(alloc, io, file_numbers, env);
+    try CreateHtmlIndex(gpa, io, file_numbers, env);
 }
 
-fn CreateHtmlIndex(alloc: Allocator, io: std.Io, numbers: ArrayList(isize),
-env: std.process.Environ) !void {
+fn CreateHtmlIndex(alloc: Allocator, io: std.Io, numbers: ArrayList(isize), env: std.process.Environ) !void {
     var html = Ctring.Empty();
     defer html.deinit();
     try html.addUtf8(
@@ -278,7 +339,9 @@ env: std.process.Environ) !void {
         \\  <link rel="stylesheet" href="styles.css">
         \\</head>
         \\<body>
-        \\<div class=session>Книга "Закон Одного" (Материалы Ра)</div>
+        \\<div class=center_title>Книга "Закон Одного" (Материалы Ра)</div>
+        \\<br>
+        \\<a href="intro.html">Предисловие</a>
         \\<br><br>
         \\<div class=session_date>Список сеансов</div><br>
         \\
@@ -306,6 +369,16 @@ env: std.process.Environ) !void {
     }
 
     try html.addUtf8(
+        \\<br><br>
+        \\<a href="epilogue.html">Эпилог</a>
+        \\<br><br>
+        \\<a href="glossary.html">Словарь</a>
+        \\<br><br>
+        \\<a href="images/tarot.html">Карты Таро</a>
+        \\<br><br>
+    );
+
+    try html.addUtf8(
         \\ <br><hr/><br>
         \\
         \\ <span class=book_footnote>Сноски из книги оригинала внесены прямо в текст и имеют такой
@@ -315,16 +388,15 @@ env: std.process.Environ) !void {
         \\<span class=pp>Пояснения переводчика имеют такой фон и окраску.</span>
         \\
         \\ <br><br><br><br><br>
-        \\<div style="font-size:12px;">Переводчик и пояснения: Владимир
-        \\ (f35f22fan AT gmail DOT com)<br>
+        \\<div style="font-size:12px;">Переводчик: binkiepinkie1917 AT gmail DOT com<br>
         \\ Перевод доступен на: <a href="https://github.com/f35f22fan/tloo">
         \\https://github.com/f35f22fan/tloo</a>
         \\<br><br>
         \\Чтобы начинающие могли легче и правильнее понять содержимое книги переводчик
         \\добавил в содержимое книги свои пояснения, выделенные другим цветом
         \\в том числе чтобы те кому это не нужно
-        \\могли легко это пропускать. Переводчик не претендует что его пояснения являются
-        \\истиной в последней инстанции, а лишь надеется на их полезность для начинающих.</div>
+        \\могли легко это пропускать. Эти пояснения являются
+        \\лишь мнением переводчика в надежде помочь начинающим.</div>
     );
     try html.addAscii("</body></html>");
 
@@ -347,28 +419,33 @@ env: std.process.Environ) !void {
 }
 
 fn GetSessionNumber(filename: *const Ctring) ?Ctring.View {
-    const start = filename.findAscii("_", .{}) orelse return null;
-    const end = filename.findAscii(".", .{.start = start + 1}) orelse return null;
+    const start = filename.findAscii("_", .{}, .yes) orelse return null;
+    const end = filename.findAscii(".", .{.start = start + 1}, .yes) orelse return null;
     return filename.view(start + 1, end);
 }
 
-fn Translate(alloc: Allocator, io: std.Io, dirpath: Ctring, filename: Ctring,
-env: std.process.Environ) !void {
-    var txt_fullpath = try dirpath.clone(.{});
-    try txt_fullpath.add(filename);
+fn Translate(gpa: Allocator, io: std.Io, spreadsheet_path: ?Ctring, dirpath: Ctring, filename: Ctring, env: std.process.Environ) !void {
+    const session_num = GetSessionNumber(&filename);
+    if (session_num == null and spreadsheet_path != null) {
+        return;
+    }
+    var txt_fullpath = try dirpath.Add(filename);
     defer txt_fullpath.deinit();
-    mtl.debug(@src(), "{f}", .{txt_fullpath._(1)});
-    var contents_u8 = try mio.readFile2(alloc, io, txt_fullpath);
-    defer contents_u8.deinit(alloc);
+    mtl.debug(@src(), "{f}, name:{f}", .{txt_fullpath._(1), filename._(2)});
+    var contents_u8 = try mio.readFile2(gpa, io, txt_fullpath);
+    defer contents_u8.deinit(gpa);
     var contents = try Ctring.New(contents_u8.items[0..]);
     defer contents.deinit();
 
-    const cview = contents.view(0, contents.afterLast());
+    const cview = contents.asView();
     var lines = try cview.splitAscii("\n", true);
-    defer lines.deinit(alloc);
+    defer lines.deinit(gpa);
     if (lines.items.len <= 2) {
         return;
     }
+
+    var spreadsheet_data = Ctring.Empty();
+    defer spreadsheet_data.deinit();
 
     var html = try Ctring.Ascii(
         \\<!DOCTYPE html>
@@ -377,25 +454,44 @@ env: std.process.Environ) !void {
         \\  <link rel="stylesheet" href="styles.css">
     );
     defer html.deinit();
-    const session_num = GetSessionNumber(&filename) orelse return error.Other;
-    try html.addUtf8("\t<title>Сеанс ");
-    try html.addView(session_num);
-    try html.addUtf8(" - Закон Одного</title>\n</head>\n<body><div class=session>Сеанс ");
-    try html.addView(session_num);
-    try html.addAscii("</div>\n<div class=session_date>");
-    const date = lines.orderedRemove(0);
-    try html.addView(date);
-    try html.addAscii("</div>\n");
-    try html.addUtf8(all_sessions);
+    
+    if (session_num) |session_n| {
+        try html.addUtf8("\t<title>Сеанс ");
+        try html.addView(session_n);
+        try html.addUtf8(" - Закон Одного</title>\n</head>\n<body><div class=center_title>Сеанс ");
+        try html.addView(session_n);
+        try html.addAscii("</div>\n<div class=session_date>");
+        const date = lines.orderedRemove(0);
+        try html.addView(date);
+        try html.addAscii("</div>\n");
+        try html.addUtf8(all_sessions);
+    } else {
+        const title = lines.orderedRemove(0);
+        try html.addUtf8("\n<title>");
+        try html.addView(title);
+        try html.addAscii("</title>\n</head>\n<body><div class=center_title>");
+        try html.addView(title);
+        try html.addAscii("</div><p>");
+        try html.addUtf8(all_sessions);
+        try html.addAscii("<br><br>");
+    }
 
     const new_question_prefix = "__";
     const en_prefix = "-en-";
     const ru_prefix = "-ru-";
 
-    const LastWas = enum { en, ru, anchor };
+    const LastLanguage = enum { en, ru };
+    var last_lang: ?LastLanguage = null;
+    var who_speaks: ?Speaker = null;
+    var question_number: Ctring = Ctring.Empty();
+    defer question_number.deinit();
 
-    var last_was: ?LastWas = null;
-    var who_speaks: ?Speaking = null;
+    var ru_question = Ctring.Empty();
+    defer ru_question.deinit();
+
+    var ru_answer = Ctring.Empty();
+    defer ru_answer.deinit();
+    var section: i8 = 0; // 1 question (en, ru) + answer (en, ru) = 4 sections
 
     for (lines.items) |*line| {
         line.trimLeft();
@@ -404,78 +500,131 @@ env: std.process.Environ) !void {
             continue;
         }
 
-        if (line.startsWithAscii(new_question_prefix)) {
-            who_speaks = null;
-            if (last_was != null) {
+        if (line.startsWithAscii(new_question_prefix, .yes)) {
+            section = 0;
+            if (last_lang != null) {
                 try html.addAscii("</td>\n\t</tr>\n</table>");
             }
-            last_was = .anchor;
+            last_lang = null;
             try html.addAscii("\n<table>\n\t<tr>\n\t\t<td>");
-            // mtl.debug(@src(), "{f}, {f}", .{line._(2), session_num._(2)});
-            var bh = try buildAHref(alloc, line, try session_num.toString());
-            defer bh.deinit();
-            try html.add(bh);
+            
+            if (session_num) |session_number_view| {
+                const session_string = try session_number_view.toString();
+                defer session_string.deinit();
+
+                if (!question_number.isEmpty()) {
+                    const notes = Ctring.Empty();
+                    try addSection(&spreadsheet_data, session_number_view, question_number, ru_question,
+                    ru_answer, notes);
+                    ru_question.clear(.yes);
+                    ru_answer.clear(.yes);
+                }
+
+                question_number.clear(.yes);
+                var ahref = try buildAHref(gpa, line, session_string, &question_number);
+                defer ahref.deinit();
+                // mtl.debug(@src(), "ahref={f}, question_number:{f}, session_num:{f}",
+                //     .{ahref._(2), question_number._(2), session_number_view._(2)});
+                try html.add(ahref);
+            }
+            
             try html.addAscii("</td>");
-        } else if (line.startsWithAscii(en_prefix)) {
-            var was_anchor = false;
-            if (last_was) |lastwas| {
+        } else if (line.startsWithAscii(en_prefix, .yes)) {
+            section += 1;
+            if (last_lang) |lastwas| {
                 if (lastwas == .ru) {
                     try html.addAscii("</td>\n\t</tr>");
-                } else if (lastwas == .anchor) {
-                    was_anchor = true;
-                    try html.addAscii("\n\t\t<td class=\"eng\">");
                 }
+            } else {
+                try html.addAscii("\n\t\t<td class=\"eng\">");
             }
-            last_was = .en;
-            if (!was_anchor) {
+            
+            if (last_lang != null) {
                 try html.addAscii("\n\t<tr>\n\t\t<td></td>\n\t\t<td class=\"eng\">");
             }
 
+            last_lang = .en;
             const from: usize = line.start + en_prefix.len;
-            var en = line.mid(from);
-            who_speaks = try addEng(&html, &en, who_speaks);
-        } else if (line.startsWithAscii(ru_prefix)) {
-            last_was = .ru;
+            var en_text = line.mid(from);
+            who_speaks = try addEng(&html, &en_text, null);
+        } else if (line.startsWithAscii(ru_prefix, .yes)) {
+            section += 1;
+            last_lang = .ru;
             try html.addAscii("</td>\n\t</tr>\n\t<tr>\n\t\t<td></td>\n\t\t<td class=\"rus\">");
             const from: usize = line.start + ru_prefix.len;
-            const ru = line.mid(from);
-            try addRus(&html, ru, who_speaks);
-            who_speaks = null;
-        } else if (last_was) |lw| {
+            var ru_text = line.mid(from);
+            try addRus(&html, &ru_text, who_speaks);
+            
+            if (who_speaks == .Ra) {
+                try ru_answer.addView(ru_text);
+            } else {
+                try ru_question.addView(ru_text);
+            }
+        } else if (last_lang) |lw| {
             if (lw == .en) {
                 try html.addChar('\n');
                 who_speaks = try addEng(&html, line, who_speaks);
             } else if (lw == .ru) {
                 try html.addChar('\n');
-                try addRus(&html, line.*, null);
-                who_speaks = null;
+                try addRus(&html, line, null);
+                if (who_speaks == .Ra) {
+                    try ru_answer.addChar(' ');
+                    try ru_answer.addView(line.*);
+                } else {
+                    try ru_question.addChar(' ');
+                    try ru_question.addView(line.*);
+                }
             }
+        } else {
+            mtl.debug(@src(), "last lang is null", .{});
         }
     }
+
+    if (!ru_answer.isEmpty()) {
+        const notes = Ctring.Empty();
+        if (session_num) |view| {
+            try addSection(&spreadsheet_data, view, question_number, ru_question,
+                ru_answer, notes);
+        }
+    }
+    // mtl.debug(@src(), "{f}", .{spreadsheet_data});
 
     try html.addAscii("</td>\n\t</tr>\n</table>\n\n");
     try html.addAscii("<br><br><br>");
     try html.addUtf8(all_sessions);
     try html.addAscii("</body></html>");
 
-    var html_filename = try filename.clone(.{});
-    defer html_filename.deinit();
-    try html_filename.changeToAsciiExtension(".html");
-    var relative_path = try Ctring.New(tloo_path);
-    defer relative_path.deinit();
-    try relative_path.add(html_filename);
+    if (spreadsheet_path) |path| {
+        mtl.debug(@src(), "Save To={f}", .{path});
+        var path_utf8 = try path.toBytes(gpa, .{});
+        defer path_utf8.deinit(gpa);
+        const out_file = try std.Io.Dir.createFileAbsolute(io, path_utf8.items, .{.truncate = false});
+        defer out_file.close(io);
+        var byte_buf = try spreadsheet_data.toBytes(gpa, .{});
+        defer byte_buf.deinit(gpa);
 
-    var save_to_path = try mio.getHome2(alloc, env, relative_path);
-    defer save_to_path.deinit();
+        // try out_file.writeStreamingAll(io, byte_buf.items);
+        try mio.writeAll(io, out_file, byte_buf.items, .No);
+    } else {
+        var html_filename = try filename.clone(.{});
+        defer html_filename.deinit();
+        try html_filename.changeToAsciiExtension(".html");
+        var relative_path = try Ctring.New(tloo_path);
+        defer relative_path.deinit();
+        try relative_path.add(html_filename);
 
-    var utf8 = try save_to_path.toBytes(alloc, .{});
-    defer utf8.deinit(alloc);
+        var save_to_path = try mio.getHome2(gpa, env, relative_path);
+        defer save_to_path.deinit();
 
-    const out_file = try std.Io.Dir.createFileAbsolute(io, utf8.items, .{});
-    defer out_file.close(io);
+        var utf8 = try save_to_path.toBytes(gpa, .{});
+        defer utf8.deinit(gpa);
 
-    var byte_buf = try html.toBytes(alloc, .{});
-    defer byte_buf.deinit(alloc);
+        const out_file = try std.Io.Dir.createFileAbsolute(io, utf8.items, .{});
+        defer out_file.close(io);
 
-    try out_file.writeStreamingAll(io, byte_buf.items);
+        var byte_buf = try html.toBytes(gpa, .{});
+        defer byte_buf.deinit(gpa);
+
+        try out_file.writeStreamingAll(io, byte_buf.items);
+    }
 }

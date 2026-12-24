@@ -36,15 +36,17 @@ pub fn warn(src: std.builtin.SourceLocation, comptime fmt: []const u8, args: any
 }
 
 pub fn trace(src: std.builtin.SourceLocation) void {
-    line(src, "!");
+    line(src, '!');
 }
 
 pub fn tbd(src: std.builtin.SourceLocation) void {
     debug_fg(COLOR_MAGENTA, src, "{s}", .{"TBD"});
 }
 
-pub fn line(src: std.builtin.SourceLocation, comptime chars: []const u8) void {
-    debug(src, chars ** 30, .{});
+pub fn line(src: std.builtin.SourceLocation, comptime char: u8) void {
+    const sz = 30;
+    const many: [sz]u8 = @splat(char);
+    debug(src, &many, .{});
 }
 
 const posix = (builtin.target.os.tag != .windows);

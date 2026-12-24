@@ -1,18 +1,18 @@
 const std = @import("std");
 const ArrayList = std.ArrayList;
-const String = @import("String.zig");
-const Grapheme = String.Grapheme;
-const GraphemeRange = String.GraphemeRange;
-const Direction = String.Direction;
-const Index = String.Index;
-const Slice = String.Slice;
-const Charset = String.Charset;
-const CaseSensitive = String.CaseSensitive;
-const Args = String.Args;
-const StringIterator = String.StringIterator;
-const Iterator = String.Iterator;
-const mtl = String.mtl;
-const Cp = String.Codepoint;
+const Ctring = @import("Ctring.zig");
+const Grapheme = Ctring.Grapheme;
+const GraphemeRange = Ctring.GraphemeRange;
+const Direction = Ctring.Direction;
+const Index = usize;
+const View = Ctring.View;
+const Charset = Ctring.Charset;
+const CaseSensitive = Ctring.CaseSensitive;
+const Args = Ctring.Args;
+const Iterator = Ctring.Iterator;
+const CtringIterator = Ctring.CtringIterator;
+const mtl = Ctring.mtl;
+const Cp = Ctring.Cp;
 const Regex = @This();
 const Allocator = std.mem.Allocator;
 const IdType = u16;
@@ -58,8 +58,8 @@ const State = struct {
 
 pub const FindParams = struct {
     qtty: Qtty = Qtty.One(),
-    cs: CaseSensitive = .Yes,
-    from: Index = Index.strStart(),
+    cs: CaseSensitive = .yes,
+    from: Index = 0,
 };
 
 const Error = error{
@@ -80,7 +80,7 @@ pub const Item = struct {
         self.data.deinit();
     }
 
-    fn checkBehind(item: *Item, haystack: *const String, from: Index) bool {
+    fn checkBehind(item: *Item, haystack: *const Ctring, from: Index) bool {
         const lb_group = item.lb orelse return true;
         if (!lb_group.anyLookBehind()) {
             unreachable;
@@ -143,7 +143,7 @@ pub const Item = struct {
         };
     }
 
-    pub fn newName(s: String) Item {
+    pub fn newName(s: Ctring) Item {
         return Item{
             .data = ItemData{ .name = s },
         };
@@ -161,7 +161,7 @@ pub const Item = struct {
         };
     }
 
-    pub fn newString(s: String) Item {
+    pub fn newString(s: Ctring) Item {
         return Item{
             .data = ItemData{ .str = s },
         };
@@ -172,8 +172,8 @@ const ItemData = union(enum) {
     group: Group,
     qtty: Qtty,
     meta: Meta,
-    str: String,
-    name: String,
+    str: Ctring,
+    name: Ctring,
     range: GraphemeRange,
 
     inline fn isMeta(self: ItemData, param: Meta) bool {
@@ -341,15 +341,16 @@ pub const Qtty = struct {
     b: i64 = 1,
     greedy: bool = true,
 
-    pub fn FromCurly(input: String) !Qtty {
+    pub fn FromCurly(input: Ctring) !Qtty {
         if (input.indexOfAscii(",", .{})) |comma_idx| {
-            const s1 = try input.betweenIndices(String.strStart(), comma_idx);
+            const s1 = try input.betweenIndices(0, comma_idx);
             defer s1.deinit();
             const n1: i32 = try s1.parseInt(i32, 10);
-            if (comma_idx.eq(input.beforeLast())) {
+            const bl = input.beforeLast() orelse return error.Other;
+            if (comma_idx == bl) {
                 return Qtty{ .a = n1, .b = inf() };
             } else {
-                const s2 = try input.betweenIndices(comma_idx.addRaw(1), input.beforeLast().addRaw(1));
+                const s2 = try input.betweenIndices(comma_idx + 1, input.size());
                 defer s2.deinit();
                 const n2: i32 = try s2.parseInt(i32, 10);
                 const qtty = Qtty.FixedRange(n1, n2);
@@ -575,13 +576,13 @@ pub const Group = struct {
                 },
             }
         } else {
-            var s = String.Empty();
+            var s = Ctring.Empty();
             try s.addGrapheme(gr);
             try tokens.append(a, Item.newString(s));
         }
     }
 
-    fn addName(a: Allocator, arr: *ArrayList(Item), s: String) !void {
+    fn addName(a: Allocator, arr: *ArrayList(Item), s: Ctring) !void {
         try arr.append(a, Item.newName(s));
     }
 
@@ -589,18 +590,18 @@ pub const Group = struct {
         try arr.append(a, Item.newQtty(qtty));
     }
 
-    fn addStr(a: Allocator, arr: *ArrayList(Item), s: String) !void {
+    fn addStr(a: Allocator, arr: *ArrayList(Item), s: Ctring) !void {
         try arr.append(a, Item.newString(s));
     }
 
     fn addAscii(a: Allocator, arr: *ArrayList(Item), s: []const u8) !void {
-        const item = Item.newString(try String.NewAscii(s));
+        const item = Item.newString(try Ctring.Ascii(s));
         // mtl.debug(@src(), "item:{}", .{item});
         try arr.append(a, item);
     }
 
     fn addUtf8(a: Allocator, arr: *ArrayList(Item), s: []const u8) !void {
-        try arr.append(a, Item.newString(try String.New(s)));
+        try arr.append(a, Item.newString(try Ctring.New(s)));
     }
 
     fn adjustLookBehinds(self: *Group, parent: ?LookAround) void {
@@ -677,7 +678,7 @@ pub const Group = struct {
         return slice[slice.len - 1].isMeta(meta);
     }
 
-    pub fn findNextChars(self: *Group, item: *Item, haystack: Slice, from: Index, meta: Meta, qtty: Qtty) ?Index {
+    pub fn findNextChars(self: *Group, item: *Item, haystack: View, from: Index, meta: Meta, qtty: Qtty) ?Index {
         var ret_idx: ?Index = null;
         var string_iter = haystack.iteratorFrom(from);
         var count: usize = 0;
@@ -794,7 +795,7 @@ pub const Group = struct {
         }
     }
 
-    pub fn getCaptureByName(self: *const Group, name: String) ?*const ArrayList(Slice) {
+    pub fn getCaptureByName(self: *const Group, name: Ctring) ?*const ArrayList(View) {
         for (self.token_arr.items) |arr| {
             for (arr.items) |*t| {
                 switch (t.data) {
@@ -816,7 +817,7 @@ pub const Group = struct {
         return null;
     }
 
-    pub fn getCaptureByIndex(self: *const Group, index: usize) ?Slice {
+    pub fn getCaptureByIndex(self: *const Group, index: usize) ?View {
         if (self.capture_index == index) {
             return self.capture;
         }
@@ -877,7 +878,7 @@ pub const Group = struct {
         Pos: Index,
     };
 
-    fn matchRange(self: *const Group, range: GraphemeRange, input: *const String, at: Index, qtty: Qtty, starts_with_not: bool, has_more: bool) RangeMatch {
+    fn matchRange(self: *const Group, range: GraphemeRange, input: *const Ctring, at: Index, qtty: Qtty, starts_with_not: bool, has_more: bool) RangeMatch {
         var count: usize = 0;
         var result: ?Index = null;
         var pos = at;
@@ -949,7 +950,7 @@ pub const Group = struct {
         return .Null;
     }
 
-    fn matchAll(self: *const Group, haystack: Slice, needles: Slice, qtty: Qtty, not: bool) ?Index {
+    fn matchAll(self: *const Group, haystack: View, needles: View, qtty: Qtty, not: bool) ?Index {
         if (qtty.a == 0 and !qtty.greedy) {
             return haystack.start;
         }
@@ -976,8 +977,8 @@ pub const Group = struct {
         }
         // If got here it means that desired qtty > 1, thus one needs to isolate
         // the last grapheme that qtty refers to.
-        const last_gr_index = needles.beforeLast(); // when "abc?" or "abc+"
-        const needles_minus_last = needles.leftSlice(last_gr_index);
+        const last_gr_index = needles.beforeLast() orelse return null; // when "abc?" or "abc+"
+        const needles_minus_last = needles.leftView(last_gr_index);
         // mtl.debug(@src(), "needles_base:{f}, needles:{f}, haystack:{f}",
         // .{needles_minus_last, needles, haystack});
         var at = haystack.start;
@@ -1019,8 +1020,8 @@ pub const Group = struct {
         return null;
     }
 
-    fn matchAllBehind(self: *const Group, haystack: Slice, needles: Slice, qtty: Qtty, not: bool) ?Index {
-        const last_gr = needles.lastChar() orelse return null;
+    fn matchAllBehind(self: *const Group, haystack: View, needles: View, qtty: Qtty, not: bool) ?Index {
+        const last_gr = needles.lastGrapheme() orelse return null;
         if (TraceLookBehind) {
             mtl.debug(@src(), "group_{?} haystack: {f}, needles: {f}, last_char:{f}, qtty: {}", .{ self.id, haystack, needles, last_gr, qtty });
         }
@@ -1031,7 +1032,7 @@ pub const Group = struct {
         var at: ?Index = null;
         while (haystack_iter.prev()) |char| {
             // mtl.debug(@src(), "{f} vs {f}", .{char, last_gr});
-            const found = char.eqGr(last_gr, .Yes);
+            const found = char.eqGr(last_gr, .yes);
             if (found) {
                 at = char.idx;
                 count += 1;
@@ -1046,20 +1047,22 @@ pub const Group = struct {
 
         if (count < qtty.a) {
             const result = if (negative) haystack.end else null;
-            mtl.debug(@src(), "count({}) < qtty.a({}) for {f}, not_value={}, result={?f}", .{ count, qtty.a, last_gr, negative, result });
+            mtl.debug(@src(), "count({}) < qtty.a({}) for {f}, not_value={}, result={?}", .{ count, qtty.a, last_gr, negative, result });
 
             return result;
         }
 
-        const base = needles.slice(.{}, needles.beforeLast());
+        const bl = needles.beforeLast() orelse return null;
+        const base = needles.view(0, bl);
         const from = at orelse return null;
-        const h = haystack.leftSlice(from);
+        const h = haystack.leftView(from);
         var retval: ?Index = null;
-        if (h.endsWith(base)) |pos| {
+        if (h.endsWithView(base, .yes)) {
+            const pos = h.size() - base.size();
             retval = if (not) null else pos;
         } else {
             if (negative) {
-                retval = haystack.findIndexFromEnd(base.size());
+                retval = haystack.size() - base.size();//haystack.findIndexFromEnd(base.size());
             } else {
                 retval = null;
             }
@@ -1072,9 +1075,9 @@ pub const Group = struct {
         return retval;
     }
 
-    fn matchAnyChar(self: *const Group, any_of: Slice, compare_to: Grapheme, args: Args, starts_with_not: bool) bool {
+    fn matchAnyChar(self: *const Group, any_of: View, compare_to: Grapheme, args: Args, starts_with_not: bool) bool {
         const any_lb = self.anyLookBehind();
-        var anyof_iter = if (any_lb) any_of.iteratorFromEnd() else any_of.iterator();
+        var anyof_iter = if (any_lb) any_of.iteratorFromEnd() else any_of.iterator(0);
         const direction: Direction = if (any_lb) .Back else .Forward;
         var retval = false;
         while (anyof_iter.go(direction)) |anyof_gr| {
@@ -1102,15 +1105,15 @@ pub const Group = struct {
         return retval;
     }
 
-    fn matchStr(starts_with_not: bool, needles: Slice, haystack: Slice, args: Args) ?Index {
-        if (haystack.matchesSlice(needles, args)) |past_idx| {
+    fn matchStr(starts_with_not: bool, needles: View, haystack: View, args: Args) ?Index {
+        if (haystack.matchesView(needles, args)) |past_idx| {
             return if (starts_with_not) null else past_idx;
         }
 
         return null;
     }
 
-    pub fn matches(self: *Group, haystack: *const String, from: Index) ?Index {
+    pub fn matches(self: *Group, haystack: *const Ctring, from: Index) ?Index {
         const args = Args{ .from = from, .cs = self.regex.params.cs };
         var result: ?Index = null;
         var arr_idx: usize = 0;
@@ -1143,7 +1146,7 @@ pub const Group = struct {
             }
         }
 
-        if (from.gr > self.regex.params.from.gr) {
+        if (from > self.regex.params.from) {
             // mtl.debug(@src(), "params.from=>{}", .{from});
             self.regex.params.from = from;
         }
@@ -1151,7 +1154,7 @@ pub const Group = struct {
         return result;
     }
 
-    fn matchesArray(self: *Group, tokens: *ArrayList(Item), input: *const String, args: Args) ?Index {
+    fn matchesArray(self: *Group, tokens: *ArrayList(Item), input: *const Ctring, args: Args) ?Index {
         var items_iter = Iterator(Item).New(tokens.items);
         var direction: Direction = undefined;
         if (self.regex.lookingBehind()) {
@@ -1168,7 +1171,7 @@ pub const Group = struct {
         }
 
         if (startsWithMeta(tokens.items, .SymbolStartOfLine)) {
-            if (args.from.cp != 0) {
+            if (args.from != 0) {
                 const prev_gr = input.prev(args.from) orelse return null;
                 if (!prev_gr.eq('\n')) {
                     return null;
@@ -1191,10 +1194,10 @@ pub const Group = struct {
             const last_at = at orelse return null;
             at_copy = last_at;
             at = null;
-            const haystack = if (self.regex.lookingBehind()) input.leftSlice(last_at) else input.midSlice(last_at);
+            const haystack = if (self.regex.lookingBehind()) input.leftView(last_at) else input.midView(last_at);
             switch (item.data) {
                 .str => |*needles_str| {
-                    const needles = needles_str.asSlice();
+                    const needles = needles_str.asView();
                     if (self.match_type == .All) {
                         if (self.matchAll(haystack, needles, qtty, starts_with_not)) |after_last| {
                             if (!item.checkBehind(input, last_at)) {
@@ -1209,11 +1212,11 @@ pub const Group = struct {
                     } else { // == .AnyOf
                         var idx: Index = undefined;
                         if (self.anyLookBehind()) {
-                            idx = haystack.prevIndex(last_at) orelse return null;
+                            idx = last_at - 1;//haystack.prevIndex(last_at) orelse return null;
                         } else {
                             idx = last_at;
                         }
-                        const compare_to = haystack.charAtIndex(idx) orelse {
+                        const compare_to = haystack.at(idx) orelse {
                             mtl.trace(@src());
                             return null;
                         };
@@ -1357,7 +1360,7 @@ pub const Group = struct {
     }
 
     fn parseIntoTokens(self: *Group, index: Index) !Index {
-        var str_iter = StringIterator.New(&self.regex.pattern, index);
+        var str_iter = CtringIterator.New(&self.regex.pattern, index);
         var ret_idx: ?Index = null;
         const new_array: ArrayList(Item) = .empty;
         try self.token_arr.append(self.regex.alloc, new_array);
@@ -1380,7 +1383,7 @@ pub const Group = struct {
                     self.match_type = .AnyOf;
                 }
             } else if (gr.eq(']')) {
-                ret_idx = gr.idx.addRaw(1);
+                ret_idx = gr.idx + 1;
                 break;
             } else if (gr.eq('(')) {
                 if (self.hasContent() or self.isRoot()) {
@@ -1393,10 +1396,10 @@ pub const Group = struct {
                     self.match_type = .All;
                 }
             } else if (gr.eq(')')) {
-                ret_idx = gr.idx.addRaw(1);
+                ret_idx = gr.idx + 1;
                 break;
             } else if (gr.eq('?')) {
-                const s: *String = &self.regex.pattern;
+                const s: *Ctring = &self.regex.pattern;
                 if (s.matchesAscii("?:", .{ .from = gr.idx })) |idx| {
                     str_iter.continueFrom(idx);
                     try current_arr.append(self.regex.alloc, Item.newMeta(.NonCapture));
@@ -1416,22 +1419,22 @@ pub const Group = struct {
                 } else if (s.matchesAscii("?<", .{ .from = gr.idx })) |idx| { //(?<name>\\w+) = name = e.g."Jordan"
                     str_iter.continueFrom(idx);
                     // named capture
-                    if (s.indexOfAscii(">", .{ .from = idx.addRaw("?<".len) })) |closing_idx| {
+                    if (s.indexOfAscii(">", .{ .from = idx + "?<".len })) |closing_idx| {
                         const name = try s.betweenIndices(idx, closing_idx);
                         // mtl.debug(@src(), "Name: \"{}\"", .{name});
                         try current_arr.append(self.regex.alloc, Item.newMeta(.NamedCapture));
                         try addName(self.regex.alloc, current_arr, name);
-                        str_iter.continueFrom(closing_idx.addRaw(1)); // go past ">"
+                        str_iter.continueFrom(closing_idx + 1); // go past ">"
                     }
                 } else { // just "?"
                     try addQtty(self.regex.alloc, current_arr, Qtty.ZeroOrOne());
                 }
             } else if (gr.eq('{')) {
-                const s: *String = &self.regex.pattern;
-                if (s.indexOfAscii("}", .{ .from = gr.idx.addRaw(1) })) |idx| {
-                    const qtty_in_curly = try s.betweenIndices(gr.idx.addRaw("}".len), idx);
+                const s: *Ctring = &self.regex.pattern;
+                if (s.indexOfAscii("}", .{ .from = gr.idx + 1 })) |idx| {
+                    const qtty_in_curly = try s.betweenIndices(gr.idx + "}".len, idx);
                     defer qtty_in_curly.deinit();
-                    str_iter.continueFrom(idx.addRaw("}".len));
+                    str_iter.continueFrom(idx + "}".len);
                     const qtty = try Qtty.FromCurly(qtty_in_curly);
                     try addQtty(self.regex.alloc, current_arr, qtty);
                 } else {
@@ -1465,7 +1468,7 @@ pub const Group = struct {
                     try addAscii(self.regex.alloc, current_arr, "|");
                 }
             } else if (gr.eq('^')) {
-                if (gr.idx.gr == 0) {
+                if (gr.idx == 0) {
                     try current_arr.append(self.regex.alloc, Item.newMeta(.SymbolStartOfLine));
                 } else {
                     try current_arr.append(self.regex.alloc, Item.newMeta(.Not));
@@ -1479,7 +1482,7 @@ pub const Group = struct {
                         if (ng.eq('?')) {
                             qtty.greedy = false;
                         } else {
-                            str_iter.continueFrom(gr.idx.addRaw(1));
+                            str_iter.continueFrom(gr.idx + 1);
                         }
                     }
                     try addQtty(self.regex.alloc, current_arr, qtty);
@@ -1493,7 +1496,7 @@ pub const Group = struct {
                         if (ng.eq('?')) {
                             qtty.greedy = false;
                         } else {
-                            str_iter.continueFrom(gr.idx.addRaw(1));
+                            str_iter.continueFrom(gr.idx + 1);
                         }
                     }
                     try addQtty(self.regex.alloc, current_arr, qtty);
@@ -1530,10 +1533,10 @@ pub const Group = struct {
             self.look_around = LookAround.From(&items_iter);
         }
 
-        return if (ret_idx) |idx| idx else str_iter.position;
+        return if (ret_idx) |idx| idx else str_iter.pos;
     }
 
-    fn parseRange(a: Allocator, s: String, tokens: *ArrayList(Item)) !void {
+    fn parseRange(a: Allocator, s: Ctring, tokens: *ArrayList(Item)) !void {
         const idx = s.indexOfAscii("-", .{}) orelse return;
         var iter = s.iteratorFrom(idx);
         const prev_idx = iter.prevFrom(idx) orelse return;
@@ -1553,16 +1556,16 @@ pub const Group = struct {
             return;
         }
 
-        var left: String = .{};
-        var right: String = .{};
-        if (prev_idx.idx.gr != 0 and next_idx.idx.gr != 0) {
-            left = try s.betweenIndices(.{}, prev_idx.idx);
+        var left: Ctring = .{};
+        var right: Ctring = .{};
+        if (prev_idx.idx != 0 and next_idx.idx != 0) {
+            left = try s.betweenIndices(0, prev_idx.idx);
         }
 
-        const str_end = s.beforeLast();
-        if (next_idx.idx.gr < str_end.gr) {
-            const next_gr = iter.nextIndex() orelse return;
-            right = try s.midIndex(next_gr);
+        const str_end = s.beforeLast() orelse return;
+        if (next_idx.idx < str_end) {
+            const next_gr = iter.next() orelse return;
+            right = try s.midIndex(next_gr.idx);
         }
 
         if (!right.isEmpty()) {
@@ -1723,11 +1726,11 @@ pub const Group = struct {
 };
 
 tokens: ArrayList(Item),
-pattern: String,
+pattern: Ctring,
 alloc: Allocator,
 top_group: Group = undefined,
 next_group_id: IdType = 0,
-input: *const String = undefined,
+input: *const Ctring = undefined,
 params: FindParams = .{},
 count: isize = 0,
 charset: Charset = .Ascii,
@@ -1736,7 +1739,7 @@ start: ?Index = null,
 end: ?Index = null,
 
 // Regex takes ownership over `pattern`
-pub fn New(alloc: Allocator, pattern: String) !*Regex {
+pub fn New(alloc: Allocator, pattern: Ctring) !*Regex {
     errdefer pattern.deinit();
     const regex = try alloc.create(Regex);
     errdefer alloc.destroy(regex);
@@ -1748,7 +1751,7 @@ pub fn New(alloc: Allocator, pattern: String) !*Regex {
 
     var top_group: Group = Group.New(regex, null);
     errdefer top_group.deinit();
-    _ = try top_group.parseIntoTokens(String.strStart());
+    _ = try top_group.parseIntoTokens(0);
     regex.top_group = top_group;
     _ = regex.top_group.registerLookBehinds(null);
     regex.top_group.adjustLookBehinds(null);
@@ -1778,7 +1781,7 @@ pub fn findNext(self: *Regex) ?Index {
     var string_iter = self.input.iteratorFrom(self.params.from);
 
     while (string_iter.next()) |gr| {
-        if (self.params.from.gr > gr.idx.gr) {
+        if (self.params.from > gr.idx) {
             string_iter.continueFrom(self.params.from);
             string_iter.first_time = false;
             continue;
@@ -1802,14 +1805,14 @@ pub fn format(self: Regex, writer: *std.Io.Writer) !void {
     try self.top_group.printTokens(writer);
 }
 
-pub fn foundSlice(self: *const Regex) ?Slice {
+pub fn foundSlice(self: *const Regex) ?View {
     const start = self.start orelse return null;
     const end = self.end orelse return null;
     return self.input.slice(start, end);
 }
 
-pub fn getCapture(self: Regex, name: []const u8) ?Slice {
-    const name_str = String.New(name) catch return null;
+pub fn getCapture(self: Regex, name: []const u8) ?View {
+    const name_str = Ctring.New(name) catch return null;
     defer name_str.deinit();
     if (self.top_group.getCaptureByName(name_str)) |result| {
         return result;
@@ -1818,7 +1821,7 @@ pub fn getCapture(self: Regex, name: []const u8) ?Slice {
     return null;
 }
 
-pub fn getCaptureByIndex(self: Regex, index: usize) ?Slice {
+pub fn getCaptureByIndex(self: Regex, index: usize) ?View {
     if (index == 0) {
         if (self.found_slice) |slice| {
             return slice;
@@ -1837,7 +1840,7 @@ fn setLookingBehind(self: *Regex, flag: bool) void {
 }
 
 pub fn Search(alloc: Allocator, pattern: []const u8, input: []const u8, correct: []const []const u8, options: TerminalOutput) !void {
-    const regex_pattern = try String.New(pattern);
+    const regex_pattern = try Ctring.New(pattern);
 
     const regex = Regex.New(alloc, regex_pattern) catch |e| {
         mtl.debug(@src(), "Can't create regex: {}", .{e});
@@ -1847,17 +1850,17 @@ pub fn Search(alloc: Allocator, pattern: []const u8, input: []const u8, correct:
     if (options.diagnose == .Yes)
         mtl.debug(@src(), "{f}", .{regex});
 
-    const heap = try String.New(input);
+    const heap = try Ctring.New(input);
     defer heap.deinit();
-    regex.setParams(&heap, .{ .qtty = .All(), .cs = .Yes });
+    regex.setParams(&heap, .{ .qtty = .All(), .cs = .yes });
     if (options.diagnose == .Yes)
-        try heap.printGraphemes(@src());
+        heap.printStats(@src());
 
-    var results: ArrayList(Slice) = .empty;
+    var results: ArrayList(View) = .empty;
     defer results.deinit(alloc);
 
     for (0..std.math.maxInt(usize)) |i| {
-        const searched_from = regex.params.from.gr;
+        const searched_from = regex.params.from;
         if (regex.searchNext()) |currently_at| {
             if (options.print_results == .Yes) {
                 mtl.debug(@src(), "{s}Search result #{} (from:{}) =======>{s}", .{ mtl.COLOR_ORANGE, i, searched_from, mtl.COLOR_DEFAULT });
@@ -1900,7 +1903,7 @@ pub fn searchNext(self: *Regex) ?Index {
     return null;
 }
 
-pub fn setParams(self: *Regex, input: *const String, params: FindParams) void {
+pub fn setParams(self: *Regex, input: *const Ctring, params: FindParams) void {
     self.input = input;
     self.params = params;
     self.count = 0;

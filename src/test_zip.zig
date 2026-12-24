@@ -207,11 +207,11 @@ pub const CentralDirFileHeader = struct {
     disk_number: u16 = 0,
     internal_attr: u16 = 0,
     external_attr: u32 = 0,
-    local_header_offset: u32 = 0,
+    offset: u32 = 0,
     filename: ?[]const u8 = null,
     extra_field: ?[]const u8 = null,
     comment: ?[]const u8 = null,
-    const signature = "\x50\x4b\x01\x02";
+    const central_dir_signature = "\x50\x4b\x01\x02";
 
     pub fn deinit(self: CentralDirFileHeader, a: Allocator) void {
         if (self.filename) |s| {
@@ -227,94 +227,98 @@ pub const CentralDirFileHeader = struct {
         }
     }
 
-    pub fn read(alloc: Allocator, buf: []const u8, from: *usize) !CentralDirFileHeader {
-        _ = &alloc;
+    pub fn read(gpa: Allocator, buf: []const u8, from: *u64) !*LocalFileHeader {
         var idx = from.*;
 
-        if (!std.mem.startsWith(u8, buf[idx..], signature)) {
+        if (!std.mem.startsWith(u8, buf[idx..], central_dir_signature)) {
             return error.NotLocalFileHeader;
         }
 
-        idx += signature.len;
+        const localfile: *LocalFileHeader = try gpa.create(LocalFileHeader);
+        localfile.* = .{};
 
-        var h: CentralDirFileHeader = .{};
-        h.version = try toU16(buf[idx..]);
+        idx += central_dir_signature.len;
+
+        var entry: CentralDirFileHeader = .{};
+        entry.version = try toU16(buf[idx..]);
         // mtl.debug(@src(), "version={}, upper={}, lower:{}",
         //     .{h.version, (h.version & 0xFF00) >> 8, h.version & 0x00FF});
         idx += 2;
 
-        h.version_needed = try toU16(buf[idx..]);
+        entry.version_needed = try toU16(buf[idx..]);
         idx += 2;
 
-        h.flags = try toU16(buf[idx..]);
+        entry.flags = try toU16(buf[idx..]);
         idx += 2;
 
-        h.compression = try toU16(buf[idx..]);
+        entry.compression = try toU16(buf[idx..]);
         idx += 2;
         // mtl.debug(@src(), "CentralDirFileHeader compression:{}", .{h.compression});
 
-        h.mod_time = try toU16(buf[idx..]);
+        entry.mod_time = try toU16(buf[idx..]);
         idx += 2;
-        h.mod_date = try toU16(buf[idx..]);
-        idx += 2;
-
-        try h.descriptor.read(buf, &idx);
-
-        h.filename_len = try toU16(buf[idx..]);
+        entry.mod_date = try toU16(buf[idx..]);
         idx += 2;
 
-        h.extra_field_len = try toU16(buf[idx..]);
+        try entry.descriptor.read(buf, &idx);
+
+        entry.filename_len = try toU16(buf[idx..]);
         idx += 2;
 
-        h.comment_len = try toU16(buf[idx..]);
+        entry.extra_field_len = try toU16(buf[idx..]);
         idx += 2;
 
-        h.disk_number = try toU16(buf[idx..]);
+        entry.comment_len = try toU16(buf[idx..]);
         idx += 2;
 
-        h.internal_attr = try toU16(buf[idx..]);
+        entry.disk_number = try toU16(buf[idx..]);
         idx += 2;
 
-        h.external_attr = try toU32(buf[idx..]);
+        entry.internal_attr = try toU16(buf[idx..]);
+        idx += 2;
+
+        entry.external_attr = try toU32(buf[idx..]);
         idx += 4;
 
-        h.local_header_offset = try toU32(buf[idx..]);
+        entry.offset = try toU32(buf[idx..]);
         idx += 4;
 
-        if (h.filename_len != 0) {
-            const new_buf = try alloc.alloc(u8, h.filename_len);
-            @memcpy(new_buf[0..h.filename_len], buf[idx..idx + h.filename_len]);
-            h.filename = new_buf;
+        if (entry.filename_len != 0) {
+            const new_buf = try gpa.alloc(u8, entry.filename_len);
+            @memcpy(new_buf[0..entry.filename_len], buf[idx..idx + entry.filename_len]);
+            entry.filename = new_buf;
             // mtl.debug(@src(), "filename:\"{s}\"", .{new_buf});
-            idx += h.filename_len;
+            idx += entry.filename_len;
         }
 
-        if (h.extra_field_len != 0) {
+        if (entry.extra_field_len != 0) {
             if (true) {
-                const new_buf = try alloc.alloc(u8, h.extra_field_len);
-                @memcpy(new_buf[0..], buf[idx..idx + h.extra_field_len]);
-                h.extra_field = new_buf;
+                const new_buf = try gpa.alloc(u8, entry.extra_field_len);
+                @memcpy(new_buf[0..], buf[idx..idx + entry.extra_field_len]);
+                entry.extra_field = new_buf;
             }
-            idx += h.extra_field_len;
+            idx += entry.extra_field_len;
         }
 
-        if (h.comment_len != 0) {
+        if (entry.comment_len != 0) {
             if (true) {
-                const new_buf = try alloc.alloc(u8, h.comment_len);
-                @memcpy(new_buf[0..h.comment_len], buf[idx..idx + h.comment_len]);
-                h.comment = new_buf;
+                const new_buf = try gpa.alloc(u8, entry.comment_len);
+                @memcpy(new_buf[0..entry.comment_len], buf[idx..idx + entry.comment_len]);
+                entry.comment = new_buf;
                 mtl.debug(@src(), "comment:\"{s}\"", .{new_buf});
             }
-            idx += h.comment_len;
+            idx += entry.comment_len;
         }
 
         from.* = idx;
 
-        return h;
+       localfile.central_dir_entry = entry;
+
+        return localfile;
     }
 
     pub fn write(self: CentralDirFileHeader, out: *std.Io.Writer) !void {
-        try out.writeAll(signature);
+        try out.writeAll(central_dir_signature);
         try out.writeInt(u16, self.version, .little);
         try out.writeInt(u16, self.version_needed, .little);
         try out.writeInt(u16, self.flags, .little);
@@ -328,7 +332,7 @@ pub const CentralDirFileHeader = struct {
         try out.writeInt(u16, self.disk_number, .little);
         try out.writeInt(u16, self.internal_attr, .little);
         try out.writeInt(u32, self.external_attr, .little);
-        try out.writeInt(u32, self.local_header_offset, .little);
+        try out.writeInt(u32, self.offset, .little);
 
         if (self.filename_len > 0) {
             if (self.filename) |fname| {
@@ -351,8 +355,8 @@ pub const CentralDirFileHeader = struct {
 };
 
 pub const Zip = struct {
-    files: std.ArrayList(*LocalFileHeader) = .empty,
-    central_headers: std.ArrayList(CentralDirFileHeader) = .empty,
+    localfiles: std.ArrayList(*LocalFileHeader) = .empty,
+    // central_headers: std.ArrayList(CentralDirFileHeader) = .empty,
     end_record: ?EndRecord = null,
 
     fn findCentralDirectory(gpa: Allocator, io: std.Io, data: []const u8, unpack_to: Ctring) !*Zip {
@@ -371,22 +375,22 @@ pub const Zip = struct {
                 continue;
             }
 
-            mtl.debug(@src(), "Found EndRecord at={}", .{idx});
+            // mtl.debug(@src(), "Found EndRecord at={}", .{idx});
             var real_idx = data.len - idx;
             zip.end_record = try EndRecord.read(gpa, data, &real_idx);
             const er = zip.end_record orelse return error.Other;
-            mtl.debug(@src(), "Central Directory offset={}, num files={}",
-                .{er.offset, er.total_entries});
+            // mtl.debug(@src(), "Central Directory offset={}, num files={}",
+            //     .{er.offset, er.total_entries});
             
-            var cd_idx: usize = er.offset;
+            var offset: u64 = er.offset;
             while (true) {
-                const central_h = CentralDirFileHeader.read(gpa, data, &cd_idx) catch break;
-                try zip.central_headers.append(gpa, central_h);
-                var lf_idx: usize = central_h.local_header_offset;
-                const local_file = try LocalFileHeader.read(gpa, data, &lf_idx);
-                try zip.files.append(gpa, local_file);
+                const localfile = CentralDirFileHeader.read(gpa, data, &offset) catch break;
+                try zip.localfiles.append(gpa, localfile);
+                mtl.debug(@src(), "{}", .{localfile.central_dir_entry.offset});
+                try localfile.read(gpa, data, &offset);
+                mtl.debug(@src(), "{}", .{localfile.central_dir_entry.offset});
 
-                const name = local_file.filename orelse break;
+                const name = localfile.filename orelse break;
                 const path = try unpack_to.AddUtf8(name);
                 defer path.deinit();
                 mtl.debug(@src(), "path: {f}", .{path._(2)});
@@ -397,22 +401,22 @@ pub const Zip = struct {
                     std.Io.Dir.accessAbsolute(io, bytes.items, .{}) catch {
                         try std.Io.Dir.createDirAbsolute(io, bytes.items, .default_dir);
                     };
-                } else if (local_file.compressed_data) |cdata| {
-                    // mtl.debug(@src(), "Compression={}, data.len={}", .{local_file.compression, cdata.len});
-                    if (local_file.compression == .Deflated) {
+                } else if (localfile.compressed_data) |cdata| {
+                    // mtl.debug(@src(), "Compression={}, data.len={}", .{localfile.compression, cdata.len});
+                    if (localfile.compression == .Deflated) {
                         var from = std.Io.Reader.fixed(cdata);
                         var to = std.Io.Writer.Allocating.init(gpa);
                         defer to.deinit();
                         try Decompress(&from, &to.writer, &compression_buf, &io_buf);
                         var arr = to.toArrayList();
                         defer arr.deinit(gpa);
-                        local_file.decompressed = try arr.toOwnedSlice(gpa);
-                    } else if (local_file.compression == .None) {
-                        local_file.decompressed = try gpa.dupe(u8, cdata[2..cdata.len-4]);
+                        localfile.decompressed = try arr.toOwnedSlice(gpa);
+                    } else if (localfile.compression == .None) {
+                        localfile.decompressed = try gpa.dupe(u8, cdata[2..cdata.len-4]);
                     } else {
                         unreachable;
                     }
-                    if (local_file.decompressed) |dd| {
+                    if (localfile.decompressed) |dd| {
                         try mio.toNewFile2(gpa, io, path, dd, .No);
                     }
                 }
@@ -422,23 +426,17 @@ pub const Zip = struct {
         return zip;
     }
 
-    pub fn deinit(self: *Zip, a: Allocator) void {
-        for (self.files.items) |item| {
-            item.deinit(a);
+    pub fn deinit(self: *Zip, gpa: Allocator) void {
+        for (self.localfiles.items) |item| {
+            item.deinit(gpa);
         }
-        self.files.deinit(a);
-
-        for (self.central_headers.items) |item| {
-            item.deinit(a);
-        }
-
-        self.central_headers.deinit(a);
+        self.localfiles.deinit(gpa);
 
         if (self.end_record) |er| {
-            er.deinit(a);
+            er.deinit(gpa);
         }
 
-        a.destroy(self);
+        gpa.destroy(self);
     }
 
     pub fn FromFile(gpa: Allocator, io: std.Io, fullpath: Ctring, unpack_to: Ctring) !*Zip {
@@ -448,14 +446,16 @@ pub const Zip = struct {
         return findCentralDirectory(gpa, io, file_data.items, unpack_to);
     }
 
-    pub fn write(self: *Zip, a: Allocator, io: std.Io, disk_file: Ctring) !void {
-        var to = std.Io.Writer.Allocating.init(a);
-        for (self.files.items) |local_file| {
-            try local_file.write(&to.writer);
+    pub fn write(self: *Zip, gpa: Allocator, io: std.Io, disk_file: Ctring,
+    compression_buf: []u8, io_buf: []u8) !void {
+        var to = std.Io.Writer.Allocating.init(gpa);
+        var offset: usize = 0;
+        for (self.localfiles.items) |localfile| {
+            offset += try localfile.write2(gpa, offset, &to.writer, compression_buf, io_buf);
         }
 
-        for (self.central_headers.items) |ch| {
-            try ch.write(&to.writer);
+        for (self.localfiles.items) |localfile| {
+            try localfile.central_dir_entry.write(&to.writer);
         }
 
         if (self.end_record) |er| {
@@ -463,9 +463,9 @@ pub const Zip = struct {
         }
         
         var bytes = to.toArrayList();
-        defer bytes.deinit(a);
+        defer bytes.deinit(gpa);
 
-        try mio.toNewFile2(a, io, disk_file, bytes.items, .Yes);
+        try mio.toNewFile2(gpa, io, disk_file, bytes.items, .Yes);
     }
 };
 
@@ -484,22 +484,27 @@ pub const LocalFileHeader = struct {
     compressed_data: ?[]u8 = null,
     decompressed: ?[]u8 = null,
     data_descriptor: ?Descriptor = null,
-    const signature = "\x50\x4b\x03\x04";
+    central_dir_entry: CentralDirFileHeader = .{},
+    
+    const local_file_signature = "\x50\x4b\x03\x04";
+    const central_dir_signature = "\x50\x4b\x01\x02";
 
-    pub fn deinit(self: *LocalFileHeader, a: Allocator) void {
+    pub fn deinit(self: *LocalFileHeader, gpa: Allocator) void {
         if (self.filename) |name| {
-            a.free(name);
+            gpa.free(name);
         }
 
         if (self.compressed_data) |d| {
-            a.free(d);
+            gpa.free(d);
         }
         
         if (self.decompressed) |dd| {
-            a.free(dd);
+            gpa.free(dd);
         }
 
-        a.destroy(self);
+        self.central_dir_entry.deinit(gpa);
+
+        gpa.destroy(self);
     }
 
     fn printFlags(self: LocalFileHeader) void {
@@ -510,85 +515,85 @@ pub const LocalFileHeader = struct {
         }
     }
 
-    pub fn read(alloc: Allocator, buf: []const u8, from: *usize) !*LocalFileHeader {
+    pub fn read(self: *LocalFileHeader, alloc: Allocator, buf: []const u8, from: *u64) !void {
         var idx = from.*;
 
-        if (!std.mem.startsWith(u8, buf[idx..], signature)) {
+        if (!std.mem.startsWith(u8, buf[idx..], local_file_signature)) {
+            mtl.debug(@src(), "{any}", .{buf[idx..]});
             return error.NotLocalFileHeader;
         }
 
-        idx += signature.len;
+        idx += local_file_signature.len;
         
-        var h: *LocalFileHeader = try alloc.create(LocalFileHeader);
-        h.* = .{};
-        h.version = try toU16(buf[idx..]);
+        // var h: *LocalFileHeader = try alloc.create(LocalFileHeader);
+        // h.* = .{};
+        self.version = try toU16(buf[idx..]);
         // mtl.debug(@src(), "Version={}", .{h.version});
         idx += 2;
 
-        h.flags = try toU16(buf[idx..]);
+        self.flags = try toU16(buf[idx..]);
         idx += 2;
 
         const cmpr = try toU16(buf[idx..]);
         idx += 2;
-        h.compression = Compression.fromU16(cmpr);
+        self.compression = Compression.fromU16(cmpr);
         // mtl.debug(@src(), "Compression: {any}", .{h.compression});
         
         const mod_time: u16 = try toU16(buf[idx..]);
         idx += 2;
         const mod_date: u16 = try toU16(buf[idx..]);
-        h.last_modified = DateTime.fromMsDos(mod_date, mod_time);
+        self.last_modified = DateTime.fromMsDos(mod_date, mod_time);
         idx += 2;
 
-        try h.descriptor.read(buf, &idx);
+        try self.descriptor.read(buf, &idx);
 
-        h.filename_len = try toU16(buf[idx..]);
+        self.filename_len = try toU16(buf[idx..]);
         idx += 2;
-        h.extra_field_len = try toU16(buf[idx..]);
+        self.extra_field_len = try toU16(buf[idx..]);
         idx += 2;
 
         // mtl.debug(@src(), "Compressed size: {}, uncompressed:{} fn_len:{}, ef_len:{}",
         // .{h.descriptor.compressed_size, h.descriptor.uncompressed_size, h.filename_len, h.extra_field_len});
 
-        if (h.filename_len != 0) {
-            const new_buf = try alloc.alloc(u8, h.filename_len);
-            @memcpy(new_buf[0..h.filename_len], buf[idx..idx + h.filename_len]);
-            h.filename = new_buf;
+        if (self.filename_len != 0) {
+            const new_buf = try alloc.alloc(u8, self.filename_len);
+            @memcpy(new_buf[0..self.filename_len], buf[idx..idx + self.filename_len]);
+            self.filename = new_buf;
             // mtl.debug(@src(), "filename:\"{s}\"", .{new_buf});
-            idx += h.filename_len;
+            idx += self.filename_len;
         }
 
-        if (h.extra_field_len != 0) {
-            const new_buf = try alloc.alloc(u8, h.filename_len);
-            @memcpy(new_buf[0..h.filename_len], buf[idx..idx + h.filename_len]);
-            h.extra_field = new_buf;
-            idx += h.extra_field_len;
+        if (self.extra_field_len != 0) {
+            mtl.debug(@src(), "Reading extra_field ({})", .{self.extra_field_len});
+            const new_buf = try alloc.alloc(u8, self.filename_len);
+            @memcpy(new_buf[0..self.filename_len], buf[idx..idx + self.filename_len]);
+            self.extra_field = new_buf;
+            idx += self.extra_field_len;
         }
 
-        const data_size = h.descriptor.compressed_size;
+        const data_size = self.descriptor.compressed_size;
         if (data_size != 0) {
             var new_buf = try alloc.alloc(u8, data_size + 6);
             @memcpy(new_buf[2..new_buf.len-4], buf[idx..idx + data_size]);
-            // h.data = buf[idx..idx + data_size];
             new_buf[0] = 0x78;
             new_buf[1] = 0b10_0_11100;
-            h.compressed_data = new_buf;
+            self.compressed_data = new_buf;
             
             idx += data_size;
         }
 
-        if (h.flags & (1 << 3) != 0) { // bit 3
+        if (self.flags & (1 << 3) != 0) { // bit 3
+            mtl.debug(@src(), "Reading data descriptor", .{});
             var descr: Descriptor = .{};
             try descr.read(buf, &idx);
-            h.data_descriptor = descr;
+            self.data_descriptor = descr;
         }
 
         from.* = idx;
-
-        return h;
     }
 
     pub fn write(self: LocalFileHeader, out: *std.Io.Writer) !void {
-        try out.writeAll(signature);
+        try out.writeAll(local_file_signature);
         try out.writeInt(u16, self.version, .little);
         try out.writeInt(u16, self.flags, .little);
         try out.writeInt(u16, @intFromEnum(self.compression), .little);
@@ -614,28 +619,94 @@ pub const LocalFileHeader = struct {
 
         if (self.descriptor.compressed_size > 0) {
             if (self.compressed_data) |data| {
-                try out.writeAll(data[2..data.len-4]);
+                try out.writeAll(data[2 .. data.len - 4]);
             }
         }
 
         if (self.flags & (1 << 3) != 0) { // bit 3
             if (self.data_descriptor) |dd| {
+                mtl.debug(@src(), "wrote out data descriptor", .{});
                 try dd.write(out);
             }
         }
+    }
+
+    pub fn write2(self: *LocalFileHeader, gpa: Allocator, offset: u64, out: *std.Io.Writer, compression_buf: []u8, io_buf: []u8) !usize {
+        _ = &gpa;
+        self.central_dir_entry.offset = @truncate(offset);
+        var compressed: ArrayList(u8) = .empty;
+        defer compressed.deinit(gpa);
+        var byte_count: usize = 0;
+
+        if (self.decompressed) |uncompressed_data| {
+            self.descriptor.uncompressed_size = @truncate(uncompressed_data.len);
+            var growing = try std.Io.Writer.Allocating.initCapacity(gpa, compression_buf.len);
+            defer growing.deinit();
+            var from = std.Io.Reader.fixed(uncompressed_data);
+            try Compress(&from, &growing.writer, compression_buf, io_buf);
+            compressed = growing.toArrayList();
+            if (self.filename) |fname| {
+                if (self.compressed_data) |cd| {
+                    mtl.debug(@src(), "\"{s}\" {}/{}, old:{}", .{fname, compressed.items.len, uncompressed_data.len, cd.len});
+                }
+            }
+        }
+
+        try out.writeAll(local_file_signature);
+        byte_count += local_file_signature.len;
+
+        try out.writeInt(u16, self.version, .little);
+        try out.writeInt(u16, self.flags, .little);
+        try out.writeInt(u16, @intFromEnum(self.compression), .little);
+        byte_count += 6;
+
+        if (self.last_modified) |lm| {
+            const two = lm.toMsDos();
+            try out.writeInt(u16, two[0], .little);
+            try out.writeInt(u16, two[1], .little);
+            byte_count += 4;
+        }
+        self.descriptor.compressed_size = @truncate(compressed.items.len);
+        try self.descriptor.write(out);
+        byte_count += 12;
+
+        try out.writeInt(u16, self.filename_len, .little);
+        try out.writeInt(u16, self.extra_field_len, .little);
+        byte_count += 4;
+
+        if (self.filename_len > 0) {
+            if (self.filename) |fname| {
+                try out.writeAll(fname);
+                byte_count += fname.len;
+            }
+        }
+
+        if (self.extra_field_len > 0) {
+            if (self.extra_field) |ef| {
+                try out.writeAll(ef);
+                byte_count += ef.len;
+            }
+        }
+
+        if (compressed.items.len > 0) {
+            try out.writeAll(compressed.items);
+            byte_count += compressed.items.len;
+        }
+
+        return byte_count;
     }
 };
 
 fn Compress(from: *std.Io.Reader, to: *std.Io.Writer, compression_buf: []u8, io_buf: []u8) !void {
     const flate = std.compress.flate;
-    var compressor = try flate.Compress.init(to, compression_buf, .zlib, .level_2);
+    var compressor = try flate.Compress.init(to, compression_buf, .zlib, .default);
     while (true) {
-        const n = try from.readSliceShort(io_buf);
-        if (n == 0) {
+        const count = try from.readSliceShort(io_buf);
+        if (count == 0) {
             break;
         }
 
-        try compressor.writer.writeAll(io_buf[0..n]);
+        try compressor.writer.writeAll(io_buf[0..count]);
     }
 
     try compressor.finish();
@@ -655,7 +726,7 @@ fn Decompress(from: *std.Io.Reader, to: *std.Io.Writer, compression_buf: []u8, i
     }
 }
 
-test "Test compression" {
+test "Skip This Test" {
     if (true) {
         return error.SkipZigTest;
     }
@@ -686,13 +757,14 @@ test "Test compression" {
     }
 }
 
-test "Read Zip" {
+test "Read/Write Zip" {
     if (false)
         return error.SkipZigTest;
     
     const io = std.testing.io;
     const alloc = std.testing.allocator;
     const env = std.testing.environ;
+    Ctring.Init(alloc);
 
     const home_path = try mio.getHome2(alloc, env, null);
     defer home_path.deinit();
@@ -705,9 +777,12 @@ test "Read Zip" {
     var zip = try Zip.FromFile(alloc, io, zip_file_path, unpack_to);
     defer zip.deinit(alloc);
 
-    const disk_file = try home_path.AddAscii("/Test1_out.zip");
+    const disk_file = try home_path.AddAscii("/0_out.zip");
     defer disk_file.deinit();
-    try zip.write(alloc, io, disk_file);
+
+    var compression_buf: [std.compress.flate.max_window_len]u8 = undefined;
+    var io_buf: [4096]u8 = undefined;
+    try zip.write(alloc, io, disk_file, &compression_buf, &io_buf);
 }
 
 inline fn toU32(arr: []const u8) !u32 {

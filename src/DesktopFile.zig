@@ -7,12 +7,7 @@ const expectEqualStrings = std.testing.expectEqualStrings;
 const KVHash = std.StringHashMap(Ctring);
 const GroupHash = std.StringHashMap(KVHash);
 
-const io = @import("io.zig");
-
-const Normalize = @import("Normalize");
-const CaseFold = @import("CaseFold");
-const ScriptsData = @import("ScriptsData");
-
+const mio = @import("io.zig");
 const Ctring = @import("Ctring.zig").Ctring;
 const mtl = Ctring.mtl;
 const CaseSensitive = Ctring.CaseSensitive;
@@ -30,7 +25,7 @@ fullpath: ?Ctring = null,
 name: ?Ctring = null,
 exec: ?Ctring = null,
 icon: ?Ctring = null,
-alloc: Allocator = undefined,
+gpa: Allocator = undefined,
 
 const CstrMainGroup = "Desktop Entry";
 const CstrName = "Name";
@@ -47,17 +42,17 @@ inline fn getTime() i128 {
     return std.time.microTimestamp();
 }
 
-pub fn NewCstr(a: Allocator, fullpath: []const u8) !DesktopFile {
-    return New(a, try Ctring.New(fullpath));
+pub fn NewCstr(gpa: Allocator, io: std.Io, fullpath: []const u8) !DesktopFile {
+    return New(gpa, io, try Ctring.New(fullpath));
 }
 
-pub fn New(a: Allocator, fullpath: Ctring) !DesktopFile {
+pub fn New(gpa: Allocator, io: std.Io, fullpath: Ctring) !DesktopFile {
     var desktop_file = DesktopFile{
-        .alloc = a,
-        .groups = GroupHash.init(a),
+        .gpa = gpa,
+        .groups = GroupHash.init(gpa),
     };
     desktop_file.fullpath = fullpath;
-    try desktop_file.init();
+    try desktop_file.init(io);
 
     return desktop_file;
 }
@@ -67,11 +62,11 @@ pub fn deinit(self: *DesktopFile) void {
     var groups_iter = self.groups.iterator();
     while (groups_iter.next()) |group_kv|
     {
-        self.alloc.free(group_kv.key_ptr.*);
+        self.gpa.free(group_kv.key_ptr.*);
         var value_hash = group_kv.value_ptr;
         var iter = value_hash.iterator();
         while (iter.next()) |kv| {
-            self.alloc.free(kv.key_ptr.*);
+            self.gpa.free(kv.key_ptr.*);
             kv.value_ptr.deinit();
         }
         value_hash.deinit();
@@ -114,8 +109,8 @@ group_name: ?[]const u8) ?*const Ctring {
     const gn = if (group_name) |cstr| cstr else CstrMainGroup;
     const group = self.groups.getPtr(gn) orelse return null;
     if (lang) |lang_cstr| {
-        var key_name = buildKeyname(self.alloc, name, lang_cstr) catch return null;
-        defer key_name.deinit(self.alloc);
+        var key_name = buildKeyname(self.gpa, name, lang_cstr) catch return null;
+        defer key_name.deinit(self.gpa);
         return group.getPtr(key_name.items);
     }
     
@@ -138,19 +133,19 @@ pub fn getName(self: DesktopFile, lang: ?[]const u8) ?*const Ctring {
     return self.getField(CstrName, lang, null);
 }
 
-pub fn init(self: *DesktopFile) !void {
+pub fn init(self: *DesktopFile, io: std.Io) !void {
     const fp = self.fullpath orelse return error.NotFound;
-    var fp_buf = try fp.toBytes(self.alloc, .{});
-    defer fp_buf.deinit(self.alloc);
-    var file_contents = try io.readFileUtf8(self.alloc, fp_buf.items);
-    defer file_contents.deinit(self.alloc);
+    var fp_buf = try fp.toBytes(self.gpa, .{});
+    defer fp_buf.deinit(self.gpa);
+    var file_contents = try mio.readFileUtf8(self.gpa, io, fp_buf.items);
+    defer file_contents.deinit(self.gpa);
 
     var data_str = try Ctring.New(file_contents.items);
     defer data_str.deinit();
     // data_str.printStats(@src());
     const view = data_str.view(0, data_str.afterLast());
     var lines = try view.splitAscii("\n", false);
-    defer lines.deinit(self.alloc);
+    defer lines.deinit(self.gpa);
 
     var current_hash: ?*KVHash = null;
 // mtl.debug(@src(), "lines.count={}", .{lines.items.len});
@@ -159,8 +154,8 @@ pub fn init(self: *DesktopFile) !void {
             continue;
         }
         if (line.isBetween("[", "]")) |group_name| {
-            const name_cstr = try group_name.toOwnedSlice(self.alloc);
-            const h = KVHash.init(self.alloc);
+            const name_cstr = try group_name.toOwnedSlice(self.gpa);
+            const h = KVHash.init(self.gpa);
             try self.groups.put(name_cstr, h);
             current_hash = self.groups.getPtr(name_cstr) orelse break;
             continue;
@@ -175,10 +170,10 @@ pub fn init(self: *DesktopFile) !void {
             break;
         };
         var arr = try line.splitAscii("=", false);
-        defer arr.deinit(self.alloc);
+        defer arr.deinit(self.gpa);
         if (arr.items.len == 2) {
             const value_view = arr.items[1];
-            const key = try arr.items[0].toOwnedSlice(self.alloc);
+            const key = try arr.items[0].toOwnedSlice(self.gpa);
             try kv_hash.put(key, try value_view.toString());
         }
     }
